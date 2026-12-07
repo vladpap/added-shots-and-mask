@@ -59,6 +59,23 @@ Terminal output:
 - Colors appear only when stdout is a TTY and `NO_COLOR` is unset; the
   legacy Windows console enables virtual-terminal mode automatically.
 
+HTML report:
+
+- every successful run appends one accordion section to
+  `import_reports.html` next to the script — always automatic, no flag;
+  the newest section is first and open, older ones collapse;
+- the accordion header carries the section title — the bin name, or the
+  source folder name when the bin name differs — plus the project name
+  and the run timestamp; a meta line shows the bin and the source path;
+- main text renders at 10px (headings 12.5px, meta line 8.5px); the
+  section mirrors
+  the console output verbatim: system monospace font, console colors
+  mapped to darker variants readable on a white page; style updates
+  reach older sections on the next save;
+- the file is self-contained (no external CSS/JS) and works offline; it
+  is written atomically, and a failed write is a warning only. Fatal
+  exits write no report — it records completed runs.
+
 Color helper:
 
 For console output inside this project, reuse the helpers from

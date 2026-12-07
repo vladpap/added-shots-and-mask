@@ -10,3 +10,6 @@ venv/
 # Local scratch files
 *.tmp
 scratch/
+
+# Generated HTML report
+import_reports.html

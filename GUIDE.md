@@ -25,6 +25,10 @@ Once the script is implemented:
 
     python add_shots_and_masks.py <source_folder>
 
+Every successful run appends its console output as one accordion section
+(newest first) to `import_reports.html` next to the script; fatal exits
+write no report.
+
 ## Connection
 
 The script connects through the official module `DaVinciResolveScript`,

@@ -228,6 +228,26 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
     numbers is printed at the end of the report (user instruction of
     2026-12-07). Exit code 0 on success — skipped shots and mattes do not
     change it; non-zero with a message on failure.
+12. On success, append the run's captured console output as one accordion
+    section to the cumulative HTML report next to the script
+    (`import_reports.html`), always automatic and without a flag (user
+    decision of 2026-12-07): the newest section comes first and stays
+    open, older sections collapse. The accordion header carries the
+    section title — the bin name, or, when the bin name differs from the
+    source folder name, the last folder of the source path — followed by
+    the Resolve project name and the run timestamp (user decision of
+    2026-12-07); a meta line shows the bin name and the source path.
+    Main text renders at 10px (root font-size 10px, user decision of
+    2026-12-07, replacing the initial half-of-browser-default rule);
+    headings and the meta line scale proportionally (1.25rem /
+    0.85rem); the page body font is the system monospace
+    stack; console colors map to darker CSS variants readable on a white
+    page; the file is self-contained (no external CSS/JS) and written
+    atomically through a temporary file. On every save the current style
+    block replaces the stored one, so style changes also reach older
+    sections. A missing section marker rebuilds the file with a warning;
+    a write failure is a warning only. Fatal exits bypass the report by
+    design: it records completed runs.
 
 Safety invariant: the script only adds. It never deletes, renames, or
 overwrites existing media pool items. A non-empty bin is an error, not a
@@ -298,6 +318,9 @@ Still open:
   like corruption; it is no longer a fatal error.
 - A shot whose attached-matte count differs from the count Resolve reports
   for it produces a red report line at the end with both numbers.
+- Each successful run appends one accordion section to the cumulative HTML
+  report next to the script, mirroring the console output with its colors;
+  a second run adds a second section and collapses the first.
 - A PNG matte sequence is imported the same way as a TIFF one.
 - A nested mask subfolder is imported as a matte of the matching shot.
 - `.mp4`/`.mov` files are not imported and appear in the final report.

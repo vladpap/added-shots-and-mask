@@ -21,6 +21,7 @@ See SPEC.md for the full specification.
 """
 
 import argparse
+import html
 import importlib.util
 import os
 import re
@@ -29,6 +30,7 @@ import struct
 import sys
 import zlib
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 # Extensions that identify shot and matte sequences, and unexpected media
@@ -157,6 +159,244 @@ def format_shot_table(rows: list) -> str:
     lines = [format_cells(SHOT_TABLE_HEADERS)]
     lines.extend(format_cells(row) for row in rows)
     return "\n".join(lines)
+
+
+# Cumulative HTML report (user decision of 2026-12-07): one file next to
+# the script, one accordion section per successful run, newest first, no
+# CLI flag. Console ANSI colors map to darker CSS variants that stay
+# readable on a white page; the body font is the system monospace stack.
+HTML_REPORT_FILE_NAME = "import_reports.html"
+HTML_SECTION_MARKER = "<!-- REPORT_SECTIONS -->"
+ANSI_COLOR_TO_HTML_CLASS = {"31": "c-error", "33": "c-warning", "32": "c-success"}
+
+# Main report text renders at 10px (user decision of 2026-12-07,
+# replacing the initial half-of-browser-default rule). The root
+# font-size is 10px and every other size below is rem-based or
+# inherited, so they scale proportionally: h1 = 1.25rem = 12.5px,
+# meta line = 0.85rem = 8.5px.
+HTML_REPORT_STYLE = """
+html { font-size: 10px; }
+body {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    background: #ffffff;
+    color: #1a1a1a;
+    margin: 2rem auto;
+    max-width: 1200px;
+    padding: 0 1rem;
+}
+h1 { font-size: 1.25rem; }
+details {
+    border: 1px solid #d0d0d0;
+    border-radius: 6px;
+    margin: 0.6rem 0;
+    padding: 0.5rem 0.9rem;
+    background: #fafafa;
+}
+summary { cursor: pointer; font-weight: bold; }
+p.meta { color: #555555; font-size: 0.85rem; margin: 0.3rem 0 0; }
+pre.console {
+    white-space: pre;
+    overflow-x: auto;
+    font: inherit;
+    line-height: 1.45;
+    margin: 0.6rem 0 0.2rem;
+}
+.c-error { color: #b91c1c; }
+.c-warning { color: #9a6700; }
+.c-success { color: #15803d; }
+"""
+
+HTML_REPORT_SKELETON = (
+    "<!DOCTYPE html>\n"
+    '<html lang="ru">\n'
+    "<head>\n"
+    '<meta charset="utf-8">\n'
+    "<title>Отчёты импорта шотов и масок</title>\n"
+    f"<style>{HTML_REPORT_STYLE}</style>\n"
+    "</head>\n"
+    "<body>\n"
+    "<h1>Отчёты импорта шотов и масок</h1>\n"
+    "<!-- REPORT_SECTIONS -->\n"
+    "</body>\n"
+    "</html>\n"
+)
+
+# Migration: an existing report file keeps whatever style block it was
+# created with; on every save the current style replaces it, so font and
+# color changes reach older sections too.
+HTML_STYLE_BLOCK_PATTERN = re.compile(r"<style>.*?</style>", re.DOTALL)
+
+
+class OutputCollector:
+    """Tee stdout writes to the real console and an internal buffer.
+
+    Attributes:
+        output_stream: the original stream that was wrapped; restore it
+            to sys.stdout when the collector is no longer needed.
+    """
+
+    def __init__(self, output_stream):
+        self.output_stream = output_stream
+        self._buffer = []
+
+    def write(self, text):
+        self.output_stream.write(text)
+        self._buffer.append(text)
+        return len(text)
+
+    def flush(self):
+        self.output_stream.flush()
+
+    def __getattr__(self, name):
+        # Delegate stream attributes the wrapper does not define itself —
+        # isatty() and friends — to the wrapped console stream. Guarding
+        # the internal names prevents infinite recursion if they are ever
+        # accessed before __init__ finishes.
+        if name in ("output_stream", "_buffer"):
+            raise AttributeError(name)
+        return getattr(self.output_stream, name)
+
+    def get_output(self) -> str:
+        """Return everything written through the collector so far."""
+        return "".join(self._buffer)
+
+
+def console_output_to_html(console_text: str) -> str:
+    """Convert captured console text with ANSI colors to escaped HTML.
+
+    ANSI color codes are mapped to CSS classes via ANSI_COLOR_TO_HTML_CLASS;
+    every other character is HTML-escaped. The result is meant to live
+    inside a <pre> block, so line breaks and the column alignment of the
+    per-shot table survive verbatim in the system monospace font.
+
+    Args:
+        console_text: raw console output including ANSI escape sequences.
+
+    Returns:
+        HTML-safe text with <span> elements around colored segments.
+    """
+    pieces = []
+    span_open = False
+    tokens = re.split(r"\x1b\[(\d+)m", console_text)
+    for index, token in enumerate(tokens):
+        if index % 2 == 1:  # a captured ANSI code between text tokens
+            if span_open:
+                pieces.append("</span>")
+                span_open = False
+            css_class = ANSI_COLOR_TO_HTML_CLASS.get(token)
+            if css_class is not None:
+                pieces.append(f'<span class="{css_class}">')
+                span_open = True
+        else:
+            pieces.append(html.escape(token))
+    if span_open:
+        pieces.append("</span>")
+    return "".join(pieces)
+
+
+def build_report_html_section(
+    section_label: str, project_name: str, bin_name: str, source_folder: Path, console_text: str
+) -> str:
+    """Build one accordion section for the cumulative HTML report.
+
+    The summary line carries the section label, the Resolve project name
+    (user decision of 2026-12-07), and the local timestamp; a meta line
+    shows the bin name and the source folder path, because the console
+    output itself never prints the source path.
+
+    Args:
+        section_label: title for this run's accordion section.
+        project_name: the Resolve project the run imported into.
+        bin_name: the media pool bin the run imported into.
+        source_folder: the source folder the run read from.
+        console_text: the run's captured console output (ANSI colors).
+
+    Returns:
+        An HTML fragment: a <details> element with a colored <pre> block.
+    """
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return (
+        "<details open>\n"
+        f"<summary>{html.escape(section_label)} · проект "
+        f"'{html.escape(project_name)}' · {timestamp}</summary>\n"
+        f'<p class="meta">Бин: \'{html.escape(bin_name)}\' · '
+        f"Источник: {html.escape(str(source_folder))}</p>\n"
+        '<pre class="console">\n'
+        f"{console_output_to_html(console_text)}\n"
+        "</pre>\n"
+        "</details>\n"
+    )
+
+
+def save_run_report_html(
+    section_label: str, project_name: str, bin_name: str, source_folder: Path, console_text: str
+):
+    """Insert this run's section into the cumulative HTML report file.
+
+    The report file lives next to the script (HTML_REPORT_FILE_NAME) and
+    accumulates one accordion section per successful run, newest first;
+    when a new section arrives, existing sections collapse so only the
+    newest stays open. The file is created on the first run, and every
+    write goes through a temporary file plus os.replace, so the report is
+    never left half-written. On every save the current style block
+    replaces the stored one, so font and color changes also reach older
+    sections. A missing section marker (hand-edited or damaged file)
+    triggers a rebuild with a console warning.
+
+    Args:
+        section_label: title for this run's accordion section.
+        project_name: the Resolve project the run imported into.
+        bin_name: the media pool bin the run imported into.
+        source_folder: the source folder the run read from.
+        console_text: the run's captured console output.
+
+    Returns:
+        The report file path on success, or None when the file could not
+        be written; a yellow console warning is printed then and the run
+        itself is unaffected.
+    """
+    report_path = Path(__file__).resolve().parent / HTML_REPORT_FILE_NAME
+    new_section = build_report_html_section(
+        section_label, project_name, bin_name, source_folder, console_text
+    )
+    try:
+        if report_path.exists():
+            existing_content = report_path.read_text(encoding="utf-8")
+            if HTML_SECTION_MARKER not in existing_content:
+                print(
+                    colored(
+                        f"ПРЕДУПРЕЖДЕНИЕ: в файле отчёта '{report_path}' не найден "
+                        "маркер секций — файл пересоздан, прежние записи заменены.",
+                        COLOR_WARNING,
+                    )
+                )
+                existing_content = HTML_REPORT_SKELETON
+            else:
+                # Bring older sections up to the current style.
+                existing_content = HTML_STYLE_BLOCK_PATTERN.sub(
+                    f"<style>{HTML_REPORT_STYLE}</style>", existing_content, count=1
+                )
+            # Collapse older sections so only the newest stays open.
+            existing_content = existing_content.replace("<details open>", "<details>")
+            updated_content = existing_content.replace(
+                HTML_SECTION_MARKER, HTML_SECTION_MARKER + "\n" + new_section, 1
+            )
+        else:
+            updated_content = HTML_REPORT_SKELETON.replace(
+                HTML_SECTION_MARKER, HTML_SECTION_MARKER + "\n" + new_section, 1
+            )
+        temporary_path = report_path.with_suffix(".tmp")
+        temporary_path.write_text(updated_content, encoding="utf-8")
+        os.replace(temporary_path, report_path)
+    except OSError as error:
+        print(
+            colored(
+                f"ПРЕДУПРЕЖДЕНИЕ: не удалось записать HTML-отчёт '{report_path}': {error}",
+                COLOR_WARNING,
+            )
+        )
+        return None
+    return report_path
 
 
 @dataclass
@@ -1098,12 +1338,20 @@ def main(argv=None) -> int:
         )
         return 2
 
+    # Capture every console line of the run so the cumulative HTML report
+    # can mirror it verbatim (user decision of 2026-12-07). Fatal exits
+    # (error_exit) bypass the report by design: it records completed runs.
+    output_collector = OutputCollector(sys.stdout)
+    sys.stdout = output_collector
+
     resolve, project = connect_to_resolve()
     media_pool = project.GetMediaPool()
     if media_pool is None:
         error_exit("У проекта нет media pool.")
     current_bin = media_pool.GetCurrentFolder()
     check_target_bin(current_bin, source_folder)
+    report_bin_name = current_bin.GetName()
+    report_project_name = project.GetName()
     media_storage = resolve.GetMediaStorage()
     ensure_matte_api_available(media_storage)
 
@@ -1272,6 +1520,20 @@ def main(argv=None) -> int:
                     COLOR_ERROR,
                 )
             )
+
+    console_snapshot = output_collector.get_output()
+    sys.stdout = output_collector.output_stream
+    # Section title: the bin name, or — when the bin name differs from the
+    # source folder name — the last folder of the source path (user rule
+    # of 2026-12-07).
+    section_label = (
+        report_bin_name if report_bin_name == source_folder.name else source_folder.name
+    )
+    report_path = save_run_report_html(
+        section_label, report_project_name, report_bin_name, source_folder, console_snapshot
+    )
+    if report_path is not None:
+        print(colored(f"HTML-отчёт сохранён: {report_path}", COLOR_SUCCESS))
     return 0
 
 
