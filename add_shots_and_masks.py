@@ -276,6 +276,24 @@ def check_target_bin(current_bin, source_folder: Path) -> None:
         )
 
 
+def ensure_matte_api_available(media_storage) -> None:
+    """Exit early when the running build cannot attach mattes.
+
+    The matte Add methods live on the MediaStorage object
+    (resolve.GetMediaStorage()), not on MediaPool — the scripting README
+    lists them under the MediaStorage section. Verified present on
+    Resolve 20.3.0.10. Checking up front keeps the bin empty on failure
+    instead of leaving a partially filled bin behind.
+    """
+    if not callable(getattr(media_storage, "AddClipMattesToMediaPool", None)):
+        sys.exit(
+            "The running DaVinci Resolve build does not provide "
+            "MediaStorage.AddClipMattesToMediaPool; mattes cannot be "
+            "attached. Update DaVinci Resolve to a build whose scripting "
+            "API includes the matte methods."
+        )
+
+
 def import_shot_clip(media_pool, shot: SequenceFolder):
     """Import one shot sequence as a single clip; return its MediaPoolItem.
 
@@ -293,15 +311,16 @@ def import_shot_clip(media_pool, shot: SequenceFolder):
     return items[0]
 
 
-def attach_matte(media_pool, shot_item, matte: SequenceFolder) -> None:
+def attach_matte(media_storage, shot_item, matte: SequenceFolder) -> None:
     """Attach one matte sequence to a shot clip as a matte.
 
-    Passes the first frame only, mirroring the Finder context menu
-    "Add to Media Pool as a Matte", which Resolve sequence-detects from a
+    Uses MediaStorage.AddClipMattesToMediaPool (the API equivalent of the
+    Finder context menu "Add to Media Pool as a Matte"). Passes the first
+    frame only, mirroring that menu, which Resolve sequence-detects from a
     single file. Exits with a clear message when the API refuses.
     """
     first_frame_path = str(matte.frame_files[0])
-    if not media_pool.AddClipMattesToMediaPool(shot_item, [first_frame_path]):
+    if not media_storage.AddClipMattesToMediaPool(shot_item, [first_frame_path]):
         sys.exit(
             f"AddClipMattesToMediaPool failed for matte '{matte.path.name}' "
             f"on shot '{shot_item.GetName()}'."
@@ -347,6 +366,8 @@ def main(argv=None) -> int:
         sys.exit("The project has no media pool.")
     current_bin = media_pool.GetCurrentFolder()
     check_target_bin(current_bin, source_folder)
+    media_storage = resolve.GetMediaStorage()
+    ensure_matte_api_available(media_storage)
 
     shots, mattes, unexpected_media = scan_source_tree(source_folder)
     skipped_mattes = []
@@ -366,7 +387,7 @@ def main(argv=None) -> int:
             if matte.frame_count != shot.frame_count:
                 skipped_mattes.append((shot, matte))
                 continue
-            attach_matte(media_pool, shot_item, matte)
+            attach_matte(media_storage, shot_item, matte)
             attached_count += 1
         attached_mattes = media_pool.GetClipMatteList(shot_item)
         print(

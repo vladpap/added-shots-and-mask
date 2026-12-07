@@ -45,6 +45,16 @@ the current project.
   library only.
 - Resolve must be running with the target project open and the target bin
   selected in the media pool; otherwise the script exits with a clear error.
+- [verified 2026-12-07] The matte Add methods (`AddClipMattesToMediaPool`,
+  `AddTimelineMattesToMediaPool`) live on the **MediaStorage** object
+  (`resolve.GetMediaStorage()`), not on MediaPool; the bundled README.txt
+  (dated 2025-11-29) lists them under the MediaStorage section. They are
+  present and callable on the installed Resolve 20.3.0.10, both from the
+  internal console and from an external Python process. `GetClipMatteList`
+  and `DeleteClipMattes` live on MediaPool. (An earlier same-day session
+  looked for the Add methods on MediaPool and wrongly concluded the build
+  lacked them; corrected.) The script pre-checks the MediaStorage method
+  and exits before any import when it is missing.
 
 ## 3. Source folder layout [verified]
 
@@ -82,7 +92,8 @@ Example: `/Volumes/home01d/Work/FinalCredits/che3/20261203/20261203_1`.
   imported; the run skips it and continues with the next matte/shot. Every
   skipped matte is listed in the final report.
 - Shot clip label: `<SHOT>_v<VER>.[<first>-<last>].exr` — the standard
-  Resolve label for an imported image sequence.
+  Resolve label for an imported image sequence. [verified live: the
+  clipInfo import produced exactly `CIR002_0010_v007.[1001-1056].exr`.]
 - Matte clip label: `<MATTE_FOLDER>.[<first>-<last>].<ext>`, where `<ext>` is
   `tiff` or `png` depending on the actual files; media pool type `Matte`,
   nested as a child of the shot clip in the bin.
@@ -100,9 +111,10 @@ Example: `/Volumes/home01d/Work/FinalCredits/che3/20261203/20261203_1`.
   Caveat (line 247): if the Resolve setting *Show Individual Frames* is on,
   frames import individually. The API does not expose this setting; the user
   must keep it off.
-- `MediaPool.AddClipMattesToMediaPool(MediaPoolItem, [paths], stereoEye)`
-  (line 211) — adds media files as mattes of the given clip. This is the API
-  equivalent of the Finder context menu *Add to Media Pool as a Matte*.
+- `MediaStorage.AddClipMattesToMediaPool(MediaPoolItem, [paths], stereoEye)`
+  (README MediaStorage section, line 211) — adds media files as mattes of
+  the given clip; the API equivalent of the Finder context menu *Add to
+  Media Pool as a Matte*. Reached via `resolve.GetMediaStorage()`.
 - `MediaPool.GetClipMatteList(MediaPoolItem)` (line 240) — verification.
 
 Not used, reserved for future discussion: `MediaPool.DeleteClipMattes`
@@ -122,7 +134,9 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    project is open.
 2. Get the currently selected bin; fail if there is none.
 3. Run the bin checks from section 4: warn on name mismatch, abort on a
-   non-empty bin.
+   non-empty bin. Then verify the running build provides
+   `MediaStorage.AddClipMattesToMediaPool`; exit before scanning or
+   importing when it does not.
 4. Scan the source tree and classify directories:
    - shot: a directory directly containing an `.exr` sequence;
    - matte: a directory whose name contains `matte` or `mask`, or that
@@ -153,18 +167,22 @@ Safety invariant: the script only adds. It never deletes, renames, or
 overwrites existing media pool items. A non-empty bin is an error, not a
 resume point: re-running the script on a bin it filled aborts by design.
 
-## 7. Open points to confirm on the first live run
+## 7. Live run results (2026-12-07, Resolve 20.3.0.10)
 
-- Whether `AddClipMattesToMediaPool` expects the full TIFF list or a single
-  file to create one sequence matte (the reference bin shows a single `.tiff`
-  matte clip per matte folder with a frame range).
-- The exact clip label produced by the clipInfo import (expected
-  `[first-last].ext`).
-- Where the *Show Individual Frames* setting lives in the UI and its current
-  state.
-- Whether clip selection matters for `AddClipMattesToMediaPool` (the UI flow
-  selects the shot first; the API takes the MediaPoolItem explicitly, so
-  selection is assumed irrelevant).
+Resolved by the live run on the `20261203_1` delivery (16 shots, 36 mattes,
+exit 0):
+
+- `AddClipMattesToMediaPool` accepts a single first-frame path and creates
+  one sequence matte per folder: `GetClipMatteList` counts equal the matte
+  folder counts per shot.
+- Clip selection is irrelevant: the API takes the MediaPoolItem explicitly.
+- *Show Individual Frames* is off in this project: every clipInfo import
+  produced one clip with a `[first-last]` label.
+
+Still open:
+
+- PNG matte sequences are not covered by any real delivery yet; the PNG path
+  is implemented per spec but untested live.
 
 ## 8. Acceptance criteria
 
