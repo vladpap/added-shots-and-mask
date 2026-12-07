@@ -54,8 +54,11 @@ Terminal output:
 
 - Console messages are in Russian.
 - Red — errors, skipped shots, and skipped mattes; yellow — warnings,
-  unmatched mattes, unexpected media; green — the per-shot results table
-  and the report summary.
+  unmatched mattes, unexpected media; green — the per-shot results and
+  the report summary.
+- Per-shot results stream to the terminal while the run proceeds: green
+  table rows for imported shots, red lines for skipped shots — you see
+  the progress live, then the final report.
 - Colors appear only when stdout is a TTY and `NO_COLOR` is unset; the
   legacy Windows console enables virtual-terminal mode automatically.
 

@@ -215,10 +215,15 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
     collect the sorted frame paths, attach them with
     `AddClipMattesToMediaPool`, and verify with `GetClipMatteList`. Only
     the first frame of each sequence is parsed (user decision of 2026-12-07).
-11. Print the per-shot results as one borderless aligned table (columns:
-    shot, frame range, frame count, resolution, matte count; the shot name
-    left-aligned, the numeric columns right-aligned, columns padded to
-    their widest cell). Then print the final report listing: skipped shots
+11. Stream the per-shot results to the terminal as each shot completes, so
+    the run shows live progress (user decision of 2026-12-07): the
+    borderless table header prints before the first imported shot; each
+    imported shot prints its aligned green row immediately (columns: shot,
+    frame range, frame count, resolution, matte count; the shot name
+    left-aligned, the numeric columns right-aligned; column widths are
+    pre-computed from the scan so streamed rows line up); each skipped
+    shot prints a red line with its reason right away. Then print the
+    final report listing: skipped shots
     (with the reason — resolution or corruption — and their matte folders),
     skipped mattes (shot, matte folder, reason — frame count, resolution,
     or corruption, with both values where applicable), unmatched mattes,

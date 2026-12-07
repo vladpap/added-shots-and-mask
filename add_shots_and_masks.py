@@ -126,39 +126,55 @@ def error_exit(message: str) -> None:
     sys.exit(1)
 
 
-def format_shot_table(rows: list) -> str:
-    """Format per-shot result rows as a borderless aligned table.
+def compute_shot_table_widths(shots: list) -> list:
+    """Compute the per-shot table column widths before the import loop.
 
-    Every column is padded to the width of its widest cell including the
-    header row, so all rows line up in clean vertical columns: the shot
-    name is left-aligned, all numeric columns right-aligned. Columns are
-    separated by SHOT_TABLE_COLUMN_GAP and no borders are drawn.
+    Rows are printed one by one while the run proceeds, so the widths
+    must be fixed up front. They cover the header labels, the shot
+    folder names, and the frame ranges — all known right after the
+    scan. The remaining columns (frame count, resolution, matte count)
+    are always narrower than their own headers, so the header width
+    dominates there.
 
     Args:
-        rows: one tuple per shot with five display strings, in the order
-            of SHOT_TABLE_HEADERS.
+        shots: the scanned shot SequenceFolders.
 
     Returns:
-        The full table text: a header row followed by one row per shot.
+        One width per column, index-aligned with SHOT_TABLE_HEADERS.
     """
-    widths = [
-        max([len(header)] + [len(row[column]) for row in rows])
-        for column, header in enumerate(SHOT_TABLE_HEADERS)
-    ]
+    widths = [len(header) for header in SHOT_TABLE_HEADERS]
+    for shot in shots:
+        widths[0] = max(widths[0], len(shot.path.name))
+        widths[1] = max(widths[1], len(f"[{shot.first_frame}-{shot.last_frame}]"))
+    return widths
 
-    def align_cell(text: str, column: int) -> str:
+
+def format_shot_table_header(widths: list) -> str:
+    """Format the table header row with pre-computed column widths."""
+    return format_shot_table_row(SHOT_TABLE_HEADERS, widths)
+
+
+def format_shot_table_row(cells, widths: list) -> str:
+    """Format one table row so it aligns with the pre-computed widths.
+
+    The shot-name column is left-aligned, the numeric columns
+    right-aligned; columns are separated by SHOT_TABLE_COLUMN_GAP and no
+    borders are drawn.
+
+    Args:
+        cells: one display string per column, in SHOT_TABLE_HEADERS order.
+        widths: column widths from compute_shot_table_widths.
+
+    Returns:
+        The formatted row, right-trimmed.
+    """
+    parts = []
+    for column, cell in enumerate(cells):
         if column in SHOT_TABLE_RIGHT_ALIGNED_COLUMNS:
-            return text.rjust(widths[column])
-        return text.ljust(widths[column])
-
-    def format_cells(cells) -> str:
-        return SHOT_TABLE_COLUMN_GAP.join(
-            align_cell(cell, column) for column, cell in enumerate(cells)
-        ).rstrip()
-
-    lines = [format_cells(SHOT_TABLE_HEADERS)]
-    lines.extend(format_cells(row) for row in rows)
-    return "\n".join(lines)
+            parts.append(cell.rjust(widths[column]))
+        else:
+            parts.append(cell.ljust(widths[column]))
+    return SHOT_TABLE_COLUMN_GAP.join(parts).rstrip()
 
 
 # Cumulative HTML report (user decision of 2026-12-07): one file next to
@@ -1374,8 +1390,11 @@ def main(argv=None) -> int:
 
     imported_shots = 0
     skipped_shots = []
-    shot_table_rows = []
     matte_count_mismatches = []
+    # Column widths are fixed before the loop so rows can stream out one
+    # by one and still line up (user decision of 2026-12-07).
+    shot_table_widths = compute_shot_table_widths(shots)
+    table_header_printed = False
     for shot in shots:
         shot_mattes = [
             matte for matte in mattes if match_matte_to_shot(matte, shots) is shot
@@ -1383,28 +1402,26 @@ def main(argv=None) -> int:
         try:
             shot_resolution = read_first_frame_resolution(shot)
         except ImageHeaderError as error:
-            skipped_shots.append(
-                (shot, f"не удалось прочитать заголовок: {error}", shot_mattes)
-            )
+            reason = f"не удалось прочитать заголовок: {error}"
+            print(colored(f"  {shot.path.name}: {reason}", COLOR_ERROR))
+            skipped_shots.append((shot, reason, shot_mattes))
             continue
         if (
             shot_resolution[0] < reference.width
             or shot_resolution[1] < reference.height
         ):
-            skipped_shots.append(
-                (
-                    shot,
-                    f"разрешение {shot_resolution[0]}x{shot_resolution[1]} меньше "
-                    f"эталонного {reference.width}x{reference.height}",
-                    shot_mattes,
-                )
+            reason = (
+                f"разрешение {shot_resolution[0]}x{shot_resolution[1]} меньше "
+                f"эталонного {reference.width}x{reference.height}"
             )
+            print(colored(f"  {shot.path.name}: {reason}", COLOR_ERROR))
+            skipped_shots.append((shot, reason, shot_mattes))
             continue
         corruption_reason = check_sequence_integrity(shot)
         if corruption_reason is not None:
-            skipped_shots.append(
-                (shot, f"повреждение файла: {corruption_reason}", shot_mattes)
-            )
+            reason = f"повреждение файла: {corruption_reason}"
+            print(colored(f"  {shot.path.name}: {reason}", COLOR_ERROR))
+            skipped_shots.append((shot, reason, shot_mattes))
             continue
         shot_item = import_shot_clip(media_pool, shot)
         imported_shots += 1
@@ -1451,18 +1468,27 @@ def main(argv=None) -> int:
             matte_count_mismatches.append(
                 (shot.path.name, attached_count, len(attached_mattes))
             )
-        shot_table_rows.append(
-            (
-                shot.path.name,
-                f"[{shot.first_frame}-{shot.last_frame}]",
-                str(shot.frame_count),
-                f"{shot_resolution[0]}x{shot_resolution[1]}",
-                str(attached_count),
+        # Stream the shot's result as soon as it is fully processed: the
+        # header goes out before the first row so the table reads top-down
+        # while the run proceeds.
+        if not table_header_printed:
+            print(colored(format_shot_table_header(shot_table_widths), COLOR_SUCCESS))
+            table_header_printed = True
+        print(
+            colored(
+                format_shot_table_row(
+                    (
+                        shot.path.name,
+                        f"[{shot.first_frame}-{shot.last_frame}]",
+                        str(shot.frame_count),
+                        f"{shot_resolution[0]}x{shot_resolution[1]}",
+                        str(attached_count),
+                    ),
+                    shot_table_widths,
+                ),
+                COLOR_SUCCESS,
             )
         )
-
-    if shot_table_rows:
-        print(colored(format_shot_table(shot_table_rows), COLOR_SUCCESS))
 
     summary_parts = [f"импортировано шотов: {imported_shots}"]
     if skipped_shots:
