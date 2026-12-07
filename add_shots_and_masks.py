@@ -33,6 +33,53 @@ MATTE_NAME_MARKERS = ("matte", "mask")
 # "CIR002_0010_v007"; removed to get the shot base name used for matching.
 VERSION_SUFFIX_PATTERN = re.compile(r"_v\d+$")
 
+# ANSI colors for terminal output. Errors and skipped mattes are red,
+# warnings and report soft events are yellow, success lines are green.
+COLOR_ERROR = "\033[31m"
+COLOR_WARNING = "\033[33m"
+COLOR_SUCCESS = "\033[32m"
+COLOR_RESET = "\033[0m"
+
+
+def colors_enabled() -> bool:
+    """Return True when ANSI colors should be emitted.
+
+    Colors are used only when stdout is a terminal and the NO_COLOR
+    environment variable is not set.
+    """
+    if os.environ.get("NO_COLOR"):
+        return False
+    return sys.stdout.isatty()
+
+
+def colored(text: str, color: str) -> str:
+    """Wrap text in an ANSI color when colors are enabled, else plain."""
+    if not colors_enabled():
+        return text
+    return f"{color}{text}{COLOR_RESET}"
+
+
+def enable_windows_virtual_terminal() -> None:
+    """Enable ANSI escape processing on the legacy Windows console.
+
+    No-op on other platforms; on Windows 10+ terminals this is already on.
+    """
+    if not sys.platform.startswith("win"):
+        return
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+    mode = ctypes.c_uint32()
+    if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+
+
+def error_exit(message: str) -> None:
+    """Print a red error message to stderr and exit with code 1."""
+    print(colored(message, COLOR_ERROR), file=sys.stderr)
+    sys.exit(1)
+
 
 @dataclass
 class SequenceFolder:
@@ -231,10 +278,9 @@ def connect_to_resolve():
             else None
         )
         if module_path is None or not module_path.exists():
-            sys.exit(
-                "Unable to find the DaVinciResolveScript module; is Resolve "
-                "installed? Expected path: "
-                f"{module_path}"
+            error_exit(
+                "Не найден модуль DaVinciResolveScript; Resolve установлен? "
+                f"Ожидаемый путь: {module_path}"
             )
         spec = importlib.util.spec_from_file_location(
             "DaVinciResolveScript", module_path
@@ -245,11 +291,11 @@ def connect_to_resolve():
 
     resolve = resolve_script.scriptapp("Resolve")
     if resolve is None:
-        sys.exit("Unable to connect to Resolve; is it running?")
+        error_exit("Не удалось подключиться к Resolve; он запущен?")
 
     project = resolve.GetProjectManager().GetCurrentProject()
     if project is None:
-        sys.exit("No project is open in Resolve.")
+        error_exit("В Resolve не открыт проект.")
     return resolve, project
 
 
@@ -262,17 +308,20 @@ def check_target_bin(current_bin, source_folder: Path) -> None:
     Exits with a clear message when the bin is missing or non-empty.
     """
     if current_bin is None:
-        sys.exit("No bin is selected in the media pool; select the target bin.")
+        error_exit("В media pool не выбран бин; выберите целевой бин.")
     bin_name = current_bin.GetName()
     if bin_name != source_folder.name:
         print(
-            f"WARNING: bin name '{bin_name}' differs from source folder "
-            f"name '{source_folder.name}'."
+            colored(
+                f"ПРЕДУПРЕЖДЕНИЕ: имя бина '{bin_name}' не совпадает с "
+                f"именем папки-источника '{source_folder.name}'.",
+                COLOR_WARNING,
+            )
         )
     if current_bin.GetClipList():
-        sys.exit(
-            f"Bin '{bin_name}' is not empty; the script requires an empty "
-            "bin and aborts before importing anything."
+        error_exit(
+            f"Бин '{bin_name}' не пуст; скрипт требует пустой бин и "
+            "прерывается до импорта."
         )
 
 
@@ -286,11 +335,11 @@ def ensure_matte_api_available(media_storage) -> None:
     instead of leaving a partially filled bin behind.
     """
     if not callable(getattr(media_storage, "AddClipMattesToMediaPool", None)):
-        sys.exit(
-            "The running DaVinci Resolve build does not provide "
-            "MediaStorage.AddClipMattesToMediaPool; mattes cannot be "
-            "attached. Update DaVinci Resolve to a build whose scripting "
-            "API includes the matte methods."
+        error_exit(
+            "В текущей сборке DaVinci Resolve нет MediaStorage."
+            "AddClipMattesToMediaPool; маски не могут быть подцеплены. "
+            "Обновите DaVinci Resolve до сборки со скриптовым API, "
+            "содержащим matte-методы."
         )
 
 
@@ -307,7 +356,7 @@ def import_shot_clip(media_pool, shot: SequenceFolder):
     }
     items = media_pool.ImportMedia([clip_info])
     if not items:
-        sys.exit(f"ImportMedia returned no item for shot '{shot.path.name}'.")
+        error_exit(f"ImportMedia не вернул клип для шота '{shot.path.name}'.")
     return items[0]
 
 
@@ -321,9 +370,9 @@ def attach_matte(media_storage, shot_item, matte: SequenceFolder) -> None:
     """
     first_frame_path = str(matte.frame_files[0])
     if not media_storage.AddClipMattesToMediaPool(shot_item, [first_frame_path]):
-        sys.exit(
-            f"AddClipMattesToMediaPool failed for matte '{matte.path.name}' "
-            f"on shot '{shot_item.GetName()}'."
+        error_exit(
+            f"AddClipMattesToMediaPool не сработал для маски "
+            f"'{matte.path.name}' на шоте '{shot_item.GetName()}'."
         )
 
 
@@ -332,21 +381,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="add_shots_and_masks.py",
         description=(
-            "Import rendered shots (EXR sequences) and their mattes "
-            "(TIFF/PNG sequences) from a source folder into the currently "
-            "selected, empty DaVinci Resolve media pool bin."
+            "Импортирует отрендеренные шоты (EXR-секвенции) и их маски "
+            "(TIFF/PNG-секвенции) из папки-источника в текущий выбранный "
+            "пустой бин media pool DaVinci Resolve."
         ),
     )
     parser.add_argument(
         "source_folder",
-        help="full path to the source folder that contains shot and matte "
-        "folders",
+        help="полный путь к папке-источнику, содержащему папки шотов и масок",
     )
     return parser
 
 
 def main(argv=None) -> int:
     """Run the script; return the process exit code."""
+    enable_windows_virtual_terminal()
     parser = build_parser()
     if argv is None:
         argv = sys.argv[1:]
@@ -357,13 +406,19 @@ def main(argv=None) -> int:
 
     source_folder = Path(args.source_folder)
     if not source_folder.is_dir():
-        print(f"ERROR: '{source_folder}' is not an existing directory.")
+        print(
+            colored(
+                f"ОШИБКА: '{source_folder}' не существует или не является "
+                "директорией.",
+                COLOR_ERROR,
+            )
+        )
         return 2
 
     resolve, project = connect_to_resolve()
     media_pool = project.GetMediaPool()
     if media_pool is None:
-        sys.exit("The project has no media pool.")
+        error_exit("У проекта нет media pool.")
     current_bin = media_pool.GetCurrentFolder()
     check_target_bin(current_bin, source_folder)
     media_storage = resolve.GetMediaStorage()
@@ -391,27 +446,49 @@ def main(argv=None) -> int:
             attached_count += 1
         attached_mattes = media_pool.GetClipMatteList(shot_item)
         print(
-            f"shot {shot.path.name} [{shot.first_frame}-{shot.last_frame}] "
-            f"frames={shot.frame_count} mattes_attached={attached_count} "
-            f"mattes_in_pool={len(attached_mattes)}"
+            colored(
+                f"шот {shot.path.name} [{shot.first_frame}-{shot.last_frame}] "
+                f"кадров={shot.frame_count} подцеплено масок={attached_count} "
+                f"масок в бине={len(attached_mattes)}",
+                COLOR_SUCCESS,
+            )
         )
 
-    print(f"\nReport: imported {imported_shots} shots, {len(mattes)} matte folders found.")
+    print(
+        colored(
+            f"\nОтчёт: импортировано шотов: {imported_shots}, "
+            f"найдено папок масок: {len(mattes)}.",
+            COLOR_SUCCESS,
+        )
+    )
     if skipped_mattes:
-        print("Skipped mattes (frame count differs from shot):")
+        print(
+            colored(
+                "Пропущенные маски (количество кадров не совпало с шотом):",
+                COLOR_ERROR,
+            )
+        )
         for shot, matte in skipped_mattes:
             print(
-                f"  {matte.path.name}: matte frames={matte.frame_count}, "
-                f"shot frames={shot.frame_count}"
+                colored(
+                    f"  {matte.path.name}: кадров у маски="
+                    f"{matte.frame_count}, кадров у шота={shot.frame_count}",
+                    COLOR_ERROR,
+                )
             )
     if unmatched_mattes:
-        print("Unmatched mattes (no shot with matching name prefix):")
+        print(
+            colored(
+                "Несопоставленные маски (нет шота с нужным префиксом имени):",
+                COLOR_WARNING,
+            )
+        )
         for matte in unmatched_mattes:
-            print(f"  {matte.path.name}")
+            print(colored(f"  {matte.path.name}", COLOR_WARNING))
     if unexpected_media:
-        print("Unexpected media files (not imported):")
+        print(colored("Неожиданные медиафайлы (не импортированы):", COLOR_WARNING))
         for path in unexpected_media:
-            print(f"  {path}")
+            print(colored(f"  {path}", COLOR_WARNING))
     return 0
 
 

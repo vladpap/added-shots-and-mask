@@ -16,14 +16,41 @@ What it does (the full rules live in SPEC.md):
 The script never creates, renames, or deletes bins or clips. It runs as an
 external Python process (venv) against an already running Resolve.
 
-Status: specification complete; the script is in development.
+Status: implemented and verified against a live Resolve 20.3.0.10 run
+(16 shots, 36 mattes, exit 0).
 
 Docs:
 
 - SPEC.md — living specification: rules, API surface, acceptance criteria.
 - GUIDE.md — local setup and development guide.
 
-Planned quick start (after the script lands):
+Usage:
 
-    python3.11 -m venv .venv
+    python3.11 -m venv .venv   # once
     .venv/bin/python add_shots_and_masks.py <source_folder>
+
+- `<source_folder>` is required: the full path to the folder containing the
+  shot and matte folders. Running without arguments prints help (exit 2).
+- Resolve must be running with the target project open and an empty bin
+  selected; the bin name should match the folder name (a mismatch is a
+  warning, a non-empty bin aborts before importing).
+- Exit codes: 0 success; 2 CLI/argument errors; 1 fatal (Resolve not
+  running, no project, non-empty bin, API failure).
+
+Terminal output:
+
+- Console messages are in Russian.
+- Red — errors and skipped mattes; yellow — warnings, unmatched mattes,
+  unexpected media; green — shot lines and the report summary.
+- Colors appear only when stdout is a TTY and `NO_COLOR` is unset; the
+  legacy Windows console enables virtual-terminal mode automatically.
+
+Color helper:
+
+For console output inside this project, reuse the helpers from
+`add_shots_and_masks.py` instead of hardcoding escape codes:
+
+    from add_shots_and_masks import COLOR_ERROR, COLOR_SUCCESS, colored, error_exit
+
+    print(colored("шот CIR002_0010_v007 [1001-1056] кадров=56", COLOR_SUCCESS))
+    error_exit("Бин не пуст; прерываюсь до импорта.")  # red to stderr, exit 1

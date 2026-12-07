@@ -129,6 +129,14 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
   directory; otherwise it exits with a clear error.
 - Run without arguments: the script prints help (usage and a short
   description) and exits with a non-zero code.
+- Console messages (help, warnings, errors, per-shot lines, final report)
+  are printed in Russian (user instruction of 2026-12-07); code, comments,
+  and docs stay in English.
+- Terminal output is colored (user instruction of 2026-12-07): errors and
+  skipped mattes are red; warnings, unmatched mattes, and unexpected media
+  are yellow; shot lines and the report summary are green. Coloring is
+  active only when stdout is a TTY and NO_COLOR is unset; the legacy
+  Windows console gets virtual-terminal mode enabled via ctypes.
 
 1. Connect to Resolve; fail fast with a clear message if unavailable or no
    project is open.
