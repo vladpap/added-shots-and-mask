@@ -187,31 +187,47 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    EXR frame's resolution (the `dataWindow` attribute, falling back to
    `displayWindow`). When it is smaller than the reference resolution in
    either dimension, the shot is not imported together with all of its
-   mattes; it is recorded for the final report (shot, its resolution, its
-   matte folders) and the run continues with the next shot. A header that
-   cannot be parsed is a fatal error (corrupt delivery data): exit with a
-   clear message.
-8. For each shot: compute the frame range from its files; import one clipInfo
+   mattes; it is recorded for the final report with the reason and its
+   matte folders, and the run continues with the next shot. An unparsable
+   first-frame header counts as corruption: the shot is skipped and
+   reported the same way (not fatal, user decision of 2026-12-07).
+8. Integrity check of every shot that passed the resolution gate, before
+   import (user decision of 2026-12-07): each EXR file gets a structural
+   check (header attribute walk plus the line offset table — every offset
+   and the last scanline record must fit inside the file) and the sequence
+   gets a statistical size check (each file's size must stay within
+   `EXR_SIZE_DEVIATION_LIMIT_PERCENT` = 25% of the sequence's median file
+   size; the measured legitimate spread on real deliveries is <= 6.1%).
+   EXR pixel data is deliberately not decompressed — too slow for large
+   deliveries; a same-size bit flip therefore goes undetected (accepted
+   trade-off). A zero-byte file fails for any format. A corrupted shot is
+   not imported together with all of its mattes; everything goes into the
+   report and the run continues.
+9. For each shot: compute the frame range from its files; import one clipInfo
    entry via `ImportMedia`.
-9. For each matched matte folder of the shot: first compare frame counts — a
-   difference from the shot's skips the matte (recorded for the report).
-   Otherwise parse the first frame's resolution; a difference from the
-   shot's resolution also skips the matte (recorded for the report with both
-   resolutions). Otherwise collect the sorted frame paths, attach them with
-   `AddClipMattesToMediaPool`, and verify with `GetClipMatteList`. Only the
-   first frame of each sequence is parsed (user decision of 2026-12-07).
-10. Print the per-shot results as one borderless aligned table (columns:
+10. For each matched matte folder of the shot: first compare frame counts —
+    a difference from the shot's skips the matte (recorded for the report).
+    Then run the integrity checks (TIFF: structural plus deflate
+    decompression with Adler-32; PNG: per-chunk CRC-32 walk); a corrupted
+    matte is skipped and recorded. Otherwise parse the first frame's
+    resolution; a difference from the shot's resolution also skips the
+    matte (recorded for the report with both resolutions). Otherwise
+    collect the sorted frame paths, attach them with
+    `AddClipMattesToMediaPool`, and verify with `GetClipMatteList`. Only
+    the first frame of each sequence is parsed (user decision of 2026-12-07).
+11. Print the per-shot results as one borderless aligned table (columns:
     shot, frame range, frame count, resolution, matte count; the shot name
     left-aligned, the numeric columns right-aligned, columns padded to
     their widest cell). Then print the final report listing: skipped shots
-    (with their matte folders), skipped mattes (shot, matte folder, reason
-    — frame count or resolution, with both values), unmatched mattes, and
-    unexpected media files found anywhere in the tree (e.g. `.mp4`, `.mov`)
-    with their paths. When a shot's attached-matte count differs from the
-    count `GetClipMatteList` reports for it, a red line with both numbers
-    is printed at the end of the report (user instruction of 2026-12-07).
-    Exit code 0 on success — skipped shots and mattes do not change it;
-    non-zero with a message on failure.
+    (with the reason — resolution or corruption — and their matte folders),
+    skipped mattes (shot, matte folder, reason — frame count, resolution,
+    or corruption, with both values where applicable), unmatched mattes,
+    and unexpected media files found anywhere in the tree (e.g. `.mp4`,
+    `.mov`) with their paths. When a shot's attached-matte count differs
+    from the count `GetClipMatteList` reports for it, a red line with both
+    numbers is printed at the end of the report (user instruction of
+    2026-12-07). Exit code 0 on success — skipped shots and mattes do not
+    change it; non-zero with a message on failure.
 
 Safety invariant: the script only adds. It never deletes, renames, or
 overwrites existing media pool items. A non-empty bin is an error, not a
@@ -231,18 +247,32 @@ exit 0):
 
 Still open:
 
-- PNG matte sequences are not covered by any real delivery yet; the PNG path
-  is implemented per spec but untested live.
+- PNG matte sequences are not covered by any real delivery yet; the PNG
+  path is implemented per spec and unit-tested with synthetic clean and
+  corrupt PNGs, but no live delivery has contained PNG mattes.
+- The FPS-mismatch warning is mock-tested only: the project and the open
+  timeline currently share 24 fps, so a real mismatch has not been
+  observed.
+- EXR pixel data is not decompressed during the integrity check (accepted
+  trade-off): a same-size bit flip inside EXR data goes undetected.
 - A rerun on 2026-12-07 with the resolution and frame-rate checks enabled
   (bin `20261203_1`, 16 shots, 36 mattes, exit 0) confirmed the new checks
   live: every shot and matte parsed to 2048x858, equal to the open
   timeline's reference (`REEL_F_260708`, 24 fps, so no mismatch warning);
   nothing was skipped. The reference line reads the open timeline first:
-  "Эталон: 2048x858 @ 24 fps (таймлайн 'REEL_F_260708')". The header
-  parsers were additionally checked against synthetic PNG/TIFF files and
-  against a corrupt EXR (clear error). The skip branches (shot smaller than
-  the reference, matte resolution mismatch, FPS-mismatch warning) have not
-  been exercised by a delivery that actually contains those cases.
+  "Эталон: 2048x858 @ 24 fps (таймлайн 'REEL_F_260708')". The resolution
+  skip branches were exercised by a synthetic delivery on the same day:
+  SMALL_0010_v001 (1024x429, smaller than the reference) was skipped with
+  its matte, and CIR003_0260_matte_badres_v004 (1920x1080) was skipped
+  with both resolutions reported.
+- A synthetic delivery with deliberate corruption (2026-12-07) exercised
+  the integrity branches live: a truncated EXR shot (offset table beyond
+  end of file) and a size-outlier EXR shot (+2 MB vs the sequence median)
+  were each skipped together with their mattes, a matte with a corrupt
+  deflate strip was skipped and reported with the reason, clean shots
+  imported with their mattes; exit 0. Unit-level checks additionally
+  caught a zero-byte file and a corrupt PNG chunk CRC, and confirmed the
+  real delivery's 57 folders all pass.
 
 ## 8. Acceptance criteria
 
@@ -258,8 +288,14 @@ Still open:
   folders appear in the final report and the run continues.
 - An open timeline whose frame rate differs from the project's produces a
   yellow warning; the run continues.
-- An unreadable reference resolution/frame rate, or an unparsable first-frame
-  header, produces a clear error and a non-zero exit code.
+- An unreadable reference resolution/frame rate produces a clear error and
+  a non-zero exit code.
+- A sequence file that fails an integrity check (EXR structure or size
+  outlier, TIFF deflate data, PNG chunk CRC, zero-byte file) skips its
+  matte and is reported; a corrupted shot skips the shot and all of its
+  mattes, both appear in the report, and the run continues.
+- An unparsable first-frame header skips the shot or matte and is reported
+  like corruption; it is no longer a fatal error.
 - A shot whose attached-matte count differs from the count Resolve reports
   for it produces a red report line at the end with both numbers.
 - A PNG matte sequence is imported the same way as a TIFF one.

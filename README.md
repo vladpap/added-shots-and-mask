@@ -13,10 +13,15 @@ What it does (the full rules live in SPEC.md):
   all its mattes go into the report;
 - attaches each matte sequence to its shot clip as a matte, but only when
   its frame count and resolution equal the shot's;
-- skips mattes that differ from the shot's and reports them, skipped
-  shots, unmatched mattes, unexpected media files (e.g. mp4/mov), and any
-  mismatch between the mattes the script attached and the mattes Resolve
-  reports for a shot, in a final report;
+- checks the integrity of every sequence file: EXR — structure (header and
+  line offset table) plus file size against the sequence median (±25%);
+  TIFF — deflate decompression with Adler-32; PNG — per-chunk CRC-32; a
+  zero-byte file fails for any format;
+- skips mattes that differ from the shot's or are corrupted, and reports
+  them, along with skipped shots (resolution or corruption), unmatched
+  mattes, unexpected media files (e.g. mp4/mov), and any mismatch between
+  the mattes the script attached and the mattes Resolve reports for a
+  shot, in a final report; the run continues through corrupted files;
 - warns when the open timeline's frame rate differs from the project's;
   image files carry no FPS of their own — Resolve imports sequences at the
   project/timeline frame rate.

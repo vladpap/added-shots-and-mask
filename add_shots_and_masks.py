@@ -24,8 +24,10 @@ import argparse
 import importlib.util
 import os
 import re
+import statistics
 import struct
 import sys
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,6 +44,23 @@ MATTE_NAME_MARKERS = ("matte", "mask")
 # Trailing version suffix of a shot folder name, e.g. the "_v007" of
 # "CIR002_0010_v007"; removed to get the shot base name used for matching.
 VERSION_SUFFIX_PATTERN = re.compile(r"_v\d+$")
+
+# EXR sequences are not decompressed during the integrity check (too slow
+# for large deliveries); instead, each file's size must stay within this
+# many percent of the sequence's median file size. Measured legitimate
+# spread on real deliveries is <= 6.1%, so 25% keeps a wide safety margin
+# (user decision of 2026-12-07).
+EXR_SIZE_DEVIATION_LIMIT_PERCENT = 25.0
+
+# How many bytes of an EXR file are scanned while walking the header
+# attribute list, and the upper bound for that walk.
+EXR_HEADER_SCAN_CHUNK_BYTES = 65536
+EXR_HEADER_MAX_SCAN_BYTES = 8 * 1024 * 1024
+
+# TIFF compression codes that mean "deflate, stored as zlib or raw-deflate
+# streams" and are therefore decompressed and verified with zlib's Adler-32.
+# Uncompressed, LZW, and unknown codecs get structural checks only.
+TIFF_DEFLATE_COMPRESSION_VALUES = (8, 32946)
 
 # ANSI colors for terminal output. Errors and skipped mattes are red,
 # warnings and report soft events are yellow, success lines are green.
@@ -241,39 +260,95 @@ class ImageHeaderError(Exception):
     """
 
 
-def read_null_terminated_string(handle, file_path: Path) -> bytes:
-    """Read one null-terminated ASCII string from an open file handle.
+def parse_exr_attributes(buffer: bytes, file_path: Path):
+    """Walk the OpenEXR attribute list held in an in-memory buffer.
+
+    The list starts after the 4-byte magic number and the version/flags
+    word: null-terminated attribute name and type strings with
+    little-endian sizes, ending with an empty name.
 
     Args:
-        handle: the file handle positioned at the string's first byte.
-        file_path: the file being read, used for error messages only.
+        buffer: file bytes read so far; must contain the magic number.
+        file_path: the file being parsed, used for error messages only.
 
     Returns:
-        The string bytes without the terminating null.
+        (attributes, header_end): attributes maps raw attribute-name bytes
+        to (type_name, value_bytes); header_end is the offset just after
+        the terminating empty name, where the line offset table of a
+        scanline image begins. Both are None when the buffer ends in the
+        middle of an attribute, so the caller can read more bytes.
 
     Raises:
-        ImageHeaderError: when the end of the file is reached before the
-            null byte (truncated header).
+        ImageHeaderError: on a bad magic number.
     """
-    characters = bytearray()
+    if len(buffer) < 8:
+        return None, None
+    if buffer[:4] != b"\x76\x2f\x31\x01":
+        raise ImageHeaderError(f"{file_path}: not an EXR file (bad magic)")
+    position = 8  # skip the version/flags word
+    attributes = {}
     while True:
-        character = handle.read(1)
-        if not character:
-            raise ImageHeaderError(f"{file_path}: header ends mid-string")
-        if character == b"\x00":
-            return bytes(characters)
-        characters.extend(character)
+        name_end = buffer.find(b"\x00", position)
+        if name_end == -1:
+            return None, None
+        attribute_name = buffer[position:name_end]
+        if not attribute_name:
+            return attributes, name_end + 1  # an empty name ends the header
+        type_end = buffer.find(b"\x00", name_end + 1)
+        if type_end == -1:
+            return None, None
+        attribute_type = buffer[name_end + 1:type_end]
+        size_start = type_end + 1
+        if size_start + 4 > len(buffer):
+            return None, None
+        attribute_size = int.from_bytes(buffer[size_start:size_start + 4], "little")
+        value_start = size_start + 4
+        value_end = value_start + attribute_size
+        if value_end > len(buffer):
+            return None, None
+        attributes[attribute_name] = (attribute_type, buffer[value_start:value_end])
+        position = value_end
+
+
+def read_exr_attributes(file_path: Path):
+    """Parse the full attribute list of one EXR file's header.
+
+    Reads the file in chunks until the attribute list completes, so no
+    pixel data is read for the walk itself.
+
+    Args:
+        file_path: path to the EXR file.
+
+    Returns:
+        (attributes, header_end), as returned by parse_exr_attributes.
+
+    Raises:
+        ImageHeaderError: on a bad magic number, a header truncated inside
+            the file, or a header larger than EXR_HEADER_MAX_SCAN_BYTES.
+    """
+    buffer = b""
+    with open(file_path, "rb") as handle:
+        while True:
+            chunk = handle.read(EXR_HEADER_SCAN_CHUNK_BYTES)
+            if not chunk:
+                raise ImageHeaderError(f"{file_path}: truncated EXR header")
+            buffer += chunk
+            attributes, header_end = parse_exr_attributes(buffer, file_path)
+            if header_end is not None:
+                return attributes, header_end
+            if len(buffer) > EXR_HEADER_MAX_SCAN_BYTES:
+                raise ImageHeaderError(
+                    f"{file_path}: EXR header exceeds {EXR_HEADER_MAX_SCAN_BYTES} bytes"
+                )
 
 
 def read_exr_frame_resolution(file_path: Path) -> tuple:
     """Read pixel width and height from one EXR file's header.
 
-    Parses the OpenEXR attribute list: magic number, a version/flags word
-    that is skipped, then null-terminated attribute name and type strings
-    with little-endian sizes, ending with an empty name. The resolution is
-    taken from the 'dataWindow' box2i attribute (falling back to
-    'displayWindow'); the box extent gives (xMax - xMin + 1, yMax - yMin + 1),
-    which is correct even when the window origin is negative.
+    The resolution is taken from the 'dataWindow' box2i attribute
+    (falling back to 'displayWindow'); the box extent gives
+    (xMax - xMin + 1, yMax - yMin + 1), which is correct even when the
+    window origin is negative.
 
     Args:
         file_path: path to the EXR file.
@@ -285,36 +360,13 @@ def read_exr_frame_resolution(file_path: Path) -> tuple:
         ImageHeaderError: when the magic number, attribute structure, or
             window attribute is missing or malformed.
     """
-    with open(file_path, "rb") as handle:
-        if handle.read(4) != b"\x76\x2f\x31\x01":
-            raise ImageHeaderError(f"{file_path}: not an EXR file (bad magic)")
-        handle.read(4)  # version/flags word; the attribute walk only needs the skip
-        fallback_resolution = None
-        while True:
-            attribute_name = read_null_terminated_string(handle, file_path)
-            if not attribute_name:
-                break  # an empty name marks the end of the header
-            attribute_type = read_null_terminated_string(handle, file_path)
-            size_bytes = handle.read(4)
-            if len(size_bytes) != 4:
-                raise ImageHeaderError(f"{file_path}: truncated attribute size")
-            attribute_size = int.from_bytes(size_bytes, "little")
-            attribute_value = handle.read(attribute_size)
-            if len(attribute_value) != attribute_size:
-                raise ImageHeaderError(f"{file_path}: truncated attribute value")
-            if (
-                attribute_type == b"box2i"
-                and attribute_name in (b"dataWindow", b"displayWindow")
-                and attribute_size >= 16
-            ):
-                x_min, y_min, x_max, y_max = struct.unpack("<4i", attribute_value[:16])
-                resolution = (x_max - x_min + 1, y_max - y_min + 1)
-                if attribute_name == b"dataWindow":
-                    return resolution
-                fallback_resolution = resolution
-        if fallback_resolution is not None:
-            return fallback_resolution
-        raise ImageHeaderError(f"{file_path}: no dataWindow/displayWindow attribute")
+    attributes, _header_end = read_exr_attributes(file_path)
+    for window_name in (b"dataWindow", b"displayWindow"):
+        window = attributes.get(window_name)
+        if window is not None and window[0] == b"box2i" and len(window[1]) >= 16:
+            x_min, y_min, x_max, y_max = struct.unpack("<4i", window[1][:16])
+            return (x_max - x_min + 1, y_max - y_min + 1)
+    raise ImageHeaderError(f"{file_path}: no dataWindow/displayWindow attribute")
 
 
 def read_png_frame_resolution(file_path: Path) -> tuple:
@@ -343,54 +395,24 @@ def read_png_frame_resolution(file_path: Path) -> tuple:
         if chunk_length < 8:
             raise ImageHeaderError(f"{file_path}: IHDR chunk too short")
         header = handle.read(chunk_length)
+        if len(header) < 8:
+            raise ImageHeaderError(f"{file_path}: truncated IHDR data")
         width = int.from_bytes(header[0:4], "big")
         height = int.from_bytes(header[4:8], "big")
     return width, height
 
 
-# TIFF first-IFD tags for the pixel dimensions, and the field types that
-# hold them as single values.
+# TIFF first-IFD tags for the pixel dimensions.
 TIFF_WIDTH_TAG = 256
 TIFF_HEIGHT_TAG = 257
-TIFF_SHORT_TYPE = 3
-TIFF_LONG_TYPE = 4
-
-
-def read_tiff_tag_value(entry: bytes, endian: str, file_path: Path) -> int:
-    """Return the value of one TIFF IFD entry read here.
-
-    Supports the single-value SHORT (type 3) and LONG (type 4) forms; the
-    SHORT value lives in the first two bytes of the 4-byte value field.
-
-    Args:
-        entry: the 12-byte IFD entry.
-        endian: '<' for little-endian files, '>' for big-endian ones.
-        file_path: the file being read, used for error messages only.
-
-    Returns:
-        The entry's integer value.
-
-    Raises:
-        ImageHeaderError: when the field type or count is not a supported
-            single-value form.
-    """
-    field_type, value_count = struct.unpack(endian + "HI", entry[2:8])
-    if field_type == TIFF_SHORT_TYPE and value_count == 1:
-        return struct.unpack(endian + "H", entry[8:10])[0]
-    if field_type == TIFF_LONG_TYPE and value_count == 1:
-        return struct.unpack(endian + "I", entry[8:12])[0]
-    raise ImageHeaderError(
-        f"{file_path}: unsupported TIFF tag type {field_type} with count {value_count}"
-    )
 
 
 def read_tiff_frame_resolution(file_path: Path) -> tuple:
     """Read pixel width and height from one TIFF file's first IFD.
 
-    Reads the byte order ('II' little-endian, 'MM' big-endian), the 42
-    magic, then seeks to the first IFD and scans its entries for tag 256
-    (ImageWidth) and tag 257 (ImageLength). Big TIFF (64-bit offsets) and
-    stripped formats are not supported.
+    Delegates to read_tiff_first_ifd, which validates the file structure
+    and raises ImageHeaderError for malformed files; Big TIFF (64-bit
+    offsets) and stripped formats are not supported.
 
     Args:
         file_path: path to the TIFF file.
@@ -402,32 +424,11 @@ def read_tiff_frame_resolution(file_path: Path) -> tuple:
         ImageHeaderError: when the file is not a classic TIFF or the
             width/height tags are missing or oddly typed.
     """
-    with open(file_path, "rb") as handle:
-        byte_order = handle.read(2)
-        if byte_order == b"II":
-            endian = "<"
-        elif byte_order == b"MM":
-            endian = ">"
-        else:
-            raise ImageHeaderError(f"{file_path}: not a TIFF file (bad byte order)")
-        if struct.unpack(endian + "H", handle.read(2))[0] != 42:
-            raise ImageHeaderError(f"{file_path}: not a classic TIFF (magic != 42)")
-        ifd_offset = struct.unpack(endian + "I", handle.read(4))[0]
-        handle.seek(ifd_offset)
-        entry_count = struct.unpack(endian + "H", handle.read(2))[0]
-        width = None
-        height = None
-        for _entry_index in range(entry_count):
-            entry = handle.read(12)
-            if len(entry) != 12:
-                raise ImageHeaderError(f"{file_path}: truncated IFD")
-            tag = struct.unpack(endian + "H", entry[:2])[0]
-            if tag == TIFF_WIDTH_TAG:
-                width = read_tiff_tag_value(entry, endian, file_path)
-            elif tag == TIFF_HEIGHT_TAG:
-                height = read_tiff_tag_value(entry, endian, file_path)
-        if width is None or height is None:
-            raise ImageHeaderError(f"{file_path}: missing width/height tag")
+    tags = read_tiff_first_ifd(file_path)
+    width = tags.get(TIFF_WIDTH_TAG)
+    height = tags.get(TIFF_HEIGHT_TAG)
+    if not isinstance(width, int) or not isinstance(height, int):
+        raise ImageHeaderError(f"{file_path}: missing width/height tag")
     return width, height
 
 
@@ -463,23 +464,285 @@ def read_first_frame_resolution(sequence_folder) -> tuple:
     )
 
 
-def read_resolution_or_exit(sequence_folder) -> tuple:
-    """Read a sequence's first-frame resolution; exit with a clear message on failure.
+def check_exr_file_structure(file_path: Path):
+    """Structurally validate one EXR file; return None or a Russian reason.
 
-    A header that cannot be parsed means corrupt delivery data; the run
-    stops instead of importing unverifiable media.
+    Parses the header attribute list and, for scanline images, verifies
+    the line offset table: every offset must sit inside the file, and the
+    last scanline record (its y/size header plus pixel data) must fit.
+    This catches truncation and bogus offset tables without decompressing
+    pixel data. Tiled or unknown image layouts get only the header check,
+    since there is no standard-library tiled decoder.
 
     Args:
-        sequence_folder: the sequence whose first frame defines the
-            resolution.
+        file_path: path to the EXR file.
 
     Returns:
-        (width, height) in pixels.
+        None when the file passes, otherwise a Russian reason string.
     """
     try:
-        return read_first_frame_resolution(sequence_folder)
+        attributes, header_end = read_exr_attributes(file_path)
     except ImageHeaderError as error:
-        error_exit(f"Не удалось прочитать разрешение файла: {error}")
+        return f"не удалось разобрать заголовок EXR: {error}"
+    file_size = file_path.stat().st_size
+    image_type = attributes.get(b"type", (b"", b""))[1]
+    data_window = attributes.get(b"dataWindow")
+    if data_window is None or data_window[0] != b"box2i" or len(data_window[1]) < 16:
+        return "в заголовке EXR нет корректного атрибута dataWindow"
+    if image_type != b"scanlineimage":
+        return None  # tiled or unknown layout: header parsed, nothing more to verify
+    _x_min, y_min, _x_max, y_max = struct.unpack("<4i", data_window[1][:16])
+    line_count = y_max - y_min + 1
+    table_size = line_count * 8
+    if header_end + table_size > file_size:
+        return "таблица офсетов скан-линий не помещается в файл (файл обрезан?)"
+    with open(file_path, "rb") as handle:
+        handle.seek(header_end)
+        offsets = struct.unpack(f"<{line_count}Q", handle.read(table_size))
+        if any(offset >= file_size for offset in offsets):
+            return "офсеты скан-линий указывают за пределы файла (файл обрезан?)"
+        last_offset = max(offsets)
+        handle.seek(last_offset)
+        record_header = handle.read(8)
+        if len(record_header) < 8:
+            return "заголовок последней скан-линии обрезан"
+        _line_y, pixel_data_size = struct.unpack("<ii", record_header)
+        if last_offset + 8 + pixel_data_size > file_size:
+            return "данные последней скан-линии выходят за пределы файла (файл обрезан?)"
+    return None
+
+
+def read_tiff_first_ifd(file_path: Path) -> dict:
+    """Parse the first IFD of one TIFF file into a tag-value dictionary.
+
+    Reads single-value SHORT/LONG tags as ints and same-type arrays as
+    lists; other field types (e.g. RATIONAL) map to None, meaning "read
+    as unsupported". Raises ImageHeaderError when the file is not a
+    classic TIFF or an IFD entry is malformed.
+
+    Args:
+        file_path: path to the TIFF file.
+
+    Returns:
+        A {tag: int | list | None} dictionary of the first IFD.
+    """
+    with open(file_path, "rb") as handle:
+        data = handle.read()
+    if len(data) < 8:
+        raise ImageHeaderError(f"{file_path}: file too short for a TIFF header")
+    if data[:2] == b"II":
+        endian = "<"
+    elif data[:2] == b"MM":
+        endian = ">"
+    else:
+        raise ImageHeaderError(f"{file_path}: not a TIFF file (bad byte order)")
+    if struct.unpack(endian + "H", data[2:4])[0] != 42:
+        raise ImageHeaderError(f"{file_path}: not a classic TIFF (magic != 42)")
+    ifd_offset = struct.unpack(endian + "I", data[4:8])[0]
+    if ifd_offset + 2 > len(data):
+        raise ImageHeaderError(f"{file_path}: IFD offset beyond end of file (truncated?)")
+    entry_count = struct.unpack(endian + "H", data[ifd_offset:ifd_offset + 2])[0]
+    tags = {}
+    for index in range(entry_count):
+        entry = data[ifd_offset + 2 + index * 12:ifd_offset + 2 + (index + 1) * 12]
+        if len(entry) != 12:
+            raise ImageHeaderError(f"{file_path}: truncated IFD")
+        tag, field_type, value_count = struct.unpack(endian + "HHI", entry[:8])
+        if tag in tags:
+            continue
+        if field_type == 3 and value_count == 1:
+            tags[tag] = struct.unpack(endian + "H", entry[8:10])[0]
+        elif field_type == 4 and value_count == 1:
+            tags[tag] = struct.unpack(endian + "I", entry[8:12])[0]
+        elif field_type in (3, 4):
+            code = "H" if field_type == 3 else "I"
+            element_size = struct.calcsize(code)
+            array_offset = struct.unpack(endian + "I", entry[8:12])[0]
+            array_end = array_offset + value_count * element_size
+            if array_end > len(data):
+                raise ImageHeaderError(
+                    f"{file_path}: tag {tag} array beyond end of file (truncated?)"
+                )
+            tags[tag] = list(
+                struct.unpack(endian + f"{value_count}{code}", data[array_offset:array_end])
+            )
+        else:
+            tags[tag] = None  # unsupported field type; callers skip verification
+    return tags
+
+
+def check_tiff_file_integrity(file_path: Path):
+    """Validate one TIFF file; return None or a Russian reason.
+
+    Structural: every strip's offset plus byte count must sit inside the
+    file. Data: deflate strips (compression 8 or 32946) must decompress
+    as a zlib or raw-deflate stream — zlib verifies each stream's Adler-32
+    — and the decompressed total must equal the image's pixel byte count.
+    Uncompressed and LZW files get the structural check only, since there
+    is no standard-library LZW decoder.
+
+    Args:
+        file_path: path to the TIFF file.
+
+    Returns:
+        None when the file passes, otherwise a Russian reason string.
+    """
+    try:
+        tags = read_tiff_first_ifd(file_path)
+    except ImageHeaderError as error:
+        return f"не удалось разобрать IFD TIFF: {error}"
+    file_size = file_path.stat().st_size
+    width = tags.get(256)
+    height = tags.get(257)
+    strip_offsets = tags.get(273)
+    strip_byte_counts = tags.get(279)
+    if not isinstance(width, int) or not isinstance(height, int):
+        return "в TIFF нет тегов ширины/высоты"
+    if (
+        not isinstance(strip_offsets, list)
+        or not isinstance(strip_byte_counts, list)
+        or len(strip_offsets) != len(strip_byte_counts)
+    ):
+        return "нечитаемая таблица полос TIFF"
+    for strip_index, (offset, count) in enumerate(zip(strip_offsets, strip_byte_counts)):
+        if offset + count > file_size:
+            return f"полоса {strip_index} TIFF выходит за пределы файла (файл обрезан?)"
+    compression = tags.get(259)
+    if compression not in TIFF_DEFLATE_COMPRESSION_VALUES:
+        return None  # uncompressed, LZW, or unknown codec: structure is all we can verify
+    bits_per_sample = tags.get(258)
+    if isinstance(bits_per_sample, list):
+        bits_per_sample = bits_per_sample[0]
+    samples_per_pixel = tags.get(277)
+    if not isinstance(bits_per_sample, int) or not isinstance(samples_per_pixel, int):
+        return None  # cannot compute the expected volume; skip the data check
+    expected_bytes = width * height * samples_per_pixel * bits_per_sample // 8
+    with open(file_path, "rb") as handle:
+        data = handle.read()
+    decompressed_total = 0
+    for strip_index, (offset, count) in enumerate(zip(strip_offsets, strip_byte_counts)):
+        payload = data[offset:offset + count]
+        try:
+            decompressed = zlib.decompress(payload)
+        except zlib.error:
+            try:
+                decompressed = zlib.decompress(payload, -15)  # raw deflate variant
+            except zlib.error:
+                return f"полоса {strip_index} TIFF не распаковывается (данные повреждены?)"
+        decompressed_total += len(decompressed)
+    if decompressed_total != expected_bytes:
+        return (
+            f"распакованный объём TIFF {decompressed_total} байт не равен "
+            f"ожидаемым {expected_bytes} байт"
+        )
+    return None
+
+
+def check_png_file_integrity(file_path: Path):
+    """Validate one PNG file by verifying every chunk's CRC-32.
+
+    Walks the chunks from after the signature to IEND and compares each
+    stored CRC against zlib.crc32 of the chunk type and data — the
+    format's own integrity information.
+
+    Args:
+        file_path: path to the PNG file.
+
+    Returns:
+        None when the file passes, otherwise a Russian reason string.
+    """
+    png_signature = b"\x89PNG\r\n\x1a\n"
+    with open(file_path, "rb") as handle:
+        data = handle.read()
+    if not data.startswith(png_signature):
+        return "не PNG (нет сигнатуры)"
+    position = len(png_signature)
+    while position < len(data):
+        if position + 8 > len(data):
+            return "обрезанная структура PNG"
+        chunk_length = int.from_bytes(data[position:position + 4], "big")
+        chunk_type = data[position + 4:position + 8]
+        payload_end = position + 8 + chunk_length
+        if payload_end + 4 > len(data):
+            chunk_label = chunk_type.decode(errors="replace")
+            return f"чанк PNG {chunk_label} не помещается в файл (файл обрезан?)"
+        stored_crc = int.from_bytes(data[payload_end:payload_end + 4], "big")
+        computed_crc = zlib.crc32(chunk_type + data[position + 8:payload_end]) & 0xFFFFFFFF
+        if computed_crc != stored_crc:
+            chunk_label = chunk_type.decode(errors="replace")
+            return f"CRC-сумма чанка PNG {chunk_label} не совпадает"
+        position = payload_end + 4
+        if chunk_type == b"IEND":
+            return None
+    return "в PNG нет чанка IEND (структура повреждена?)"
+
+
+def check_exr_size_outliers(sequence_folder):
+    """Return a reason when any EXR file size deviates from the sequence median.
+
+    Legitimate frame-to-frame size spread on real deliveries is small
+    (measured <= 6.1%), so the configured limit keeps a wide safety margin
+    and flags truncations, zero-byte files, and appended garbage.
+
+    Args:
+        sequence_folder: a SequenceFolder of EXR files.
+
+    Returns:
+        None when every size is within the limit, otherwise a Russian
+        reason string naming the offending file.
+    """
+    sizes = [file_path.stat().st_size for file_path in sequence_folder.frame_files]
+    median_size = statistics.median(sizes)
+    limit = median_size * EXR_SIZE_DEVIATION_LIMIT_PERCENT / 100.0
+    for file_path, size in zip(sequence_folder.frame_files, sizes):
+        if abs(size - median_size) > limit:
+            return (
+                f"размер {size} байт отличается от медианы секвенции "
+                f"{int(median_size)} байт более чем на "
+                f"{EXR_SIZE_DEVIATION_LIMIT_PERCENT:g}% ({file_path.name})"
+            )
+    return None
+
+
+def check_sequence_integrity(sequence_folder):
+    """Run the integrity checks for one shot or matte sequence.
+
+    Per-file checks dispatch on the sequence extension: EXR files get a
+    structural check (header plus line offset table), TIFF files a
+    structural check plus deflate decompression with Adler-32, PNG files
+    a per-chunk CRC walk. EXR sequences additionally get the statistical
+    size check — EXR pixel data is not decompressed, which would be too
+    slow for large deliveries. A zero-byte file fails for any format.
+
+    Args:
+        sequence_folder: the sequence to check.
+
+    Returns:
+        None when every file passes, otherwise a Russian reason string
+        naming the first offending file.
+    """
+    files = sequence_folder.frame_files
+    if not files:
+        return None  # name-only folders are handled by the frame-count rule
+    for file_path in files:
+        if file_path.stat().st_size == 0:
+            return f"пустой файл (0 байт): {file_path.name}"
+    extension = sequence_folder.extension.lower()
+    checker = {
+        ".exr": check_exr_file_structure,
+        ".tiff": check_tiff_file_integrity,
+        ".tif": check_tiff_file_integrity,
+        ".png": check_png_file_integrity,
+    }.get(extension)
+    if checker is None:
+        return None  # unknown extension: nothing the standard library can verify
+    for file_path in files:
+        reason = checker(file_path)
+        if reason is not None:
+            return reason
+    if extension == ".exr":
+        return check_exr_size_outliers(sequence_folder)
+    return None
 
 
 def scan_source_tree(source_root: Path):
@@ -866,22 +1129,39 @@ def main(argv=None) -> int:
     shot_table_rows = []
     matte_count_mismatches = []
     for shot in shots:
-        shot_resolution = read_resolution_or_exit(shot)
+        shot_mattes = [
+            matte for matte in mattes if match_matte_to_shot(matte, shots) is shot
+        ]
+        try:
+            shot_resolution = read_first_frame_resolution(shot)
+        except ImageHeaderError as error:
+            skipped_shots.append(
+                (shot, f"не удалось прочитать заголовок: {error}", shot_mattes)
+            )
+            continue
         if (
             shot_resolution[0] < reference.width
             or shot_resolution[1] < reference.height
         ):
-            shot_mattes = [
-                matte for matte in mattes if match_matte_to_shot(matte, shots) is shot
-            ]
-            skipped_shots.append((shot, shot_resolution, shot_mattes))
+            skipped_shots.append(
+                (
+                    shot,
+                    f"разрешение {shot_resolution[0]}x{shot_resolution[1]} меньше "
+                    f"эталонного {reference.width}x{reference.height}",
+                    shot_mattes,
+                )
+            )
+            continue
+        corruption_reason = check_sequence_integrity(shot)
+        if corruption_reason is not None:
+            skipped_shots.append(
+                (shot, f"повреждение файла: {corruption_reason}", shot_mattes)
+            )
             continue
         shot_item = import_shot_clip(media_pool, shot)
         imported_shots += 1
         attached_count = 0
-        for matte in mattes:
-            if match_matte_to_shot(matte, shots) is not shot:
-                continue
+        for matte in shot_mattes:
             if matte.frame_count != shot.frame_count:
                 skipped_mattes.append(
                     (
@@ -892,7 +1172,19 @@ def main(argv=None) -> int:
                     )
                 )
                 continue
-            matte_resolution = read_resolution_or_exit(matte)
+            corruption_reason = check_sequence_integrity(matte)
+            if corruption_reason is not None:
+                skipped_mattes.append(
+                    (shot, matte, f"повреждение файла: {corruption_reason}")
+                )
+                continue
+            try:
+                matte_resolution = read_first_frame_resolution(matte)
+            except ImageHeaderError as error:
+                skipped_mattes.append(
+                    (shot, matte, f"не удалось прочитать заголовок: {error}")
+                )
+                continue
             if matte_resolution != shot_resolution:
                 skipped_mattes.append(
                     (
@@ -930,21 +1222,9 @@ def main(argv=None) -> int:
     summary_parts.append(f"найдено папок масок: {len(mattes)}")
     print(colored("\nОтчёт: " + ", ".join(summary_parts) + ".", COLOR_SUCCESS))
     if skipped_shots:
-        print(
-            colored(
-                f"Пропущенные шоты (разрешение меньше эталонного "
-                f"{reference.width}x{reference.height}):",
-                COLOR_ERROR,
-            )
-        )
-        for shot, shot_resolution, shot_mattes in skipped_shots:
-            print(
-                colored(
-                    f"  {shot.path.name}: разрешение "
-                    f"{shot_resolution[0]}x{shot_resolution[1]}",
-                    COLOR_ERROR,
-                )
-            )
+        print(colored("Пропущенные шоты:", COLOR_ERROR))
+        for shot, reason, shot_mattes in skipped_shots:
+            print(colored(f"  {shot.path.name}: {reason}", COLOR_ERROR))
             for matte in shot_mattes:
                 print(
                     colored(
@@ -955,7 +1235,7 @@ def main(argv=None) -> int:
     if skipped_mattes:
         print(
             colored(
-                "Пропущенные маски (кадры или разрешение не совпали с шотом):",
+                "Пропущенные маски (кадры, разрешение или повреждение):",
                 COLOR_ERROR,
             )
         )
