@@ -1,4 +1,4 @@
-# added_shots_and_mask
+# added-shots-and-mask
 
 Python tool that imports rendered shots and their mattes into a DaVinci
 Resolve 20 media pool bin.

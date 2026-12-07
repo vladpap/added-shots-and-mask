@@ -1,4 +1,4 @@
-# SPEC — added_shots_and_mask
+# SPEC — added-shots-and-mask
 
 Living specification for the Python script that adds rendered shots and their
 mattes into a DaVinci Resolve media pool. Future changes to the script must
