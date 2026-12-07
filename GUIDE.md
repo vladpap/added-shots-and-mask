@@ -4,7 +4,7 @@ How to work with this repository locally.
 
 ## Prerequisites
 
-- macOS with DaVinci Resolve 20 installed.
+- DaVinci Resolve 20 installed (macOS, Windows, or Linux).
 - External scripting enabled for Python in Resolve (see the official example
   `python_get_resolve.py` under
   `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Examples/`).
@@ -14,7 +14,7 @@ How to work with this repository locally.
 
 ## Setup
 
-    python3 -m venv .venv
+    python3.11 -m venv .venv
     source .venv/bin/activate
 
 No third-party dependencies; standard library only.
@@ -27,11 +27,15 @@ Once the script is implemented:
 
 ## Connection
 
-The script connects through the official module
+The script connects through the official module `DaVinciResolveScript`,
+located per platform (same table as the official example
+`python_get_resolve.py`):
 
-    /Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules/DaVinciResolveScript.py
+- macOS: `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules/`
+- Windows: `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules\`
+- Linux: `/opt/resolve/Developer/Scripting/Modules/`
 
-via `DaVinciResolveScript.scriptapp("Resolve")`.
+obtained via `DaVinciResolveScript.scriptapp("Resolve")`.
 
 ## Working conventions
 

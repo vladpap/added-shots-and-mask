@@ -25,5 +25,5 @@ Docs:
 
 Planned quick start (after the script lands):
 
-    python3 -m venv .venv
+    python3.11 -m venv .venv
     .venv/bin/python add_shots_and_masks.py <source_folder>

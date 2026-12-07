@@ -29,13 +29,20 @@ the current project.
 - Resolve app: `/Applications/DaVinci Resolve/DaVinci Resolve.app`.
 - Official scripting documentation (matches the installed version):
   `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/README.txt`.
-- Connection module:
-  `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules/DaVinciResolveScript.py`,
-  obtained via `DaVinciResolveScript.scriptapp("Resolve")`. The official
-  example `Examples/python_get_resolve.py` shows the same fallback path.
-- Execution: external Python inside a venv created at the project root
-  (`python3 -m venv .venv`). No third-party dependencies; standard library
-  only.
+- Connection module, platform-dependent (same table as the official example
+  `Examples/python_get_resolve.py`):
+  - macOS: `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules/DaVinciResolveScript.py`
+  - Windows: `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules\DaVinciResolveScript.py`
+  - Linux: `/opt/resolve/Developer/Scripting/Modules/DaVinciResolveScript.py`
+  The module is first imported normally (it works when PYTHONPATH is set);
+  the per-platform path above is the fallback. Obtained via
+  `DaVinciResolveScript.scriptapp("Resolve")`.
+- Platform neutrality: the source folder comes from the command line and all
+  filesystem work uses `pathlib` (no hardcoded POSIX paths), so the same
+  script runs on macOS, Windows, and Linux.
+- Execution: external Python 3.11 inside a venv created at the project root
+  (`python3.11 -m venv .venv`). No third-party dependencies; standard
+  library only.
 - Resolve must be running with the target project open and the target bin
   selected in the media pool; otherwise the script exits with a clear error.
 
@@ -105,6 +112,12 @@ Not used, reserved for future discussion: `MediaPool.DeleteClipMattes`
 
 Invocation: `python add_shots_and_masks.py <source_folder>`.
 
+- `<source_folder>` is a required positional argument: the full path to the
+  source folder. The script validates that the path exists and is a
+  directory; otherwise it exits with a clear error.
+- Run without arguments: the script prints help (usage and a short
+  description) and exits with a non-zero code.
+
 1. Connect to Resolve; fail fast with a clear message if unavailable or no
    project is open.
 2. Get the currently selected bin; fail if there is none.
@@ -167,6 +180,9 @@ resume point: re-running the script on a bin it filled aborts by design.
   not block the run.
 - Missing Resolve, closed project, or no selected bin produce a clear error
   message and a non-zero exit code.
+- Running without arguments prints help and exits non-zero; a path that does
+  not exist or is not a directory produces a clear error and a non-zero exit
+  code.
 
 ## 9. Out of scope
 
