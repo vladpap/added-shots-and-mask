@@ -1083,38 +1083,96 @@ def scripting_modules_directory() -> Path | None:
     return None
 
 
+def resolve_script_has_api(module) -> bool:
+    """Return True when an imported DaVinciResolveScript exposes scriptapp.
+
+    A shadowing file, an empty namespace package, or a truncated copy of
+    the official bootstrap imports cleanly yet carries none of the API;
+    scriptapp is the minimal marker that the real module — or the
+    fusionscript library swapped in by the official bootstrap — is in
+    place.
+    """
+    return callable(getattr(module, "scriptapp", None))
+
+
+def load_resolve_script_from_modules_directory():
+    """Load DaVinciResolveScript.py directly from the platform Modules directory.
+
+    Used when the ordinary import fails or yields a module without the
+    API. The official bootstrap replaces its own sys.modules entry with
+    the loaded fusionscript library while it executes, so the swapped
+    module is returned — the bootstrap object itself carries no API.
+
+    Returns:
+        The module exposing the scripting API.
+
+    Exits with a clear message when the platform directory or the module
+    file is missing, or when the bootstrap cannot load its library.
+    """
+    modules_directory = scripting_modules_directory()
+    module_path = (
+        modules_directory / "DaVinciResolveScript.py" if modules_directory else None
+    )
+    if module_path is None or not module_path.exists():
+        error_exit(
+            "Не найден модуль DaVinciResolveScript; Resolve установлен? "
+            f"Ожидаемый путь: {module_path}"
+        )
+    spec = importlib.util.spec_from_file_location(
+        "DaVinciResolveScript", module_path
+    )
+    bootstrap_module = importlib.util.module_from_spec(spec)
+    sys.modules["DaVinciResolveScript"] = bootstrap_module
+    try:
+        spec.loader.exec_module(bootstrap_module)
+    except ImportError as error:
+        error_exit(
+            f"Не удалось загрузить DaVinciResolveScript из '{module_path}': {error}. "
+            "Проверьте, что DaVinci Resolve установлен целиком."
+        )
+    return sys.modules["DaVinciResolveScript"]
+
+
 def connect_to_resolve():
     """Connect to the running DaVinci Resolve application.
 
-    Imports the official DaVinciResolveScript module, falling back to the
-    platform-dependent Modules directory when it is not on sys.path.
+    Imports the official DaVinciResolveScript module and checks the
+    result for the scriptapp API: a shadowing file on sys.path, an empty
+    namespace package, or a truncated copy imports cleanly without it.
+    Such a module — and an ordinary ImportError — both lead to loading
+    the module directly from the platform-dependent Modules directory
+    (hardening after a field failure where an unset PYTHONPATH hit the
+    fallback; user decision of 2026-12-07).
 
     Returns:
         The Resolve application object.
 
-    Exits with a clear message when Resolve cannot be reached or no project
-    is open.
+    Exits with a clear message when Resolve cannot be reached, no project
+    is open, or the scripting API is unavailable.
     """
     try:
-        import DaVinciResolveScript as resolve_script
+        resolve_script = importlib.import_module("DaVinciResolveScript")
     except ImportError:
-        modules_directory = scripting_modules_directory()
-        module_path = (
-            modules_directory / "DaVinciResolveScript.py"
-            if modules_directory
-            else None
-        )
-        if module_path is None or not module_path.exists():
-            error_exit(
-                "Не найден модуль DaVinciResolveScript; Resolve установлен? "
-                f"Ожидаемый путь: {module_path}"
+        resolve_script = None
+    if resolve_script is not None and not resolve_script_has_api(resolve_script):
+        print(
+            colored(
+                "ПРЕДУПРЕЖДЕНИЕ: импортированный модуль DaVinciResolveScript не "
+                "содержит scriptapp — его затравил другой файл на пути Python "
+                "или копия модуля повреждена; пробую загрузку из каталога "
+                "Modules.",
+                COLOR_WARNING,
             )
-        spec = importlib.util.spec_from_file_location(
-            "DaVinciResolveScript", module_path
         )
-        resolve_script = importlib.util.module_from_spec(spec)
-        sys.modules["DaVinciResolveScript"] = resolve_script
-        spec.loader.exec_module(resolve_script)
+        resolve_script = None
+    if resolve_script is None:
+        resolve_script = load_resolve_script_from_modules_directory()
+    if not resolve_script_has_api(resolve_script):
+        error_exit(
+            "Модуль DaVinciResolveScript загружен, но не содержит scriptapp — "
+            "проверьте установку DaVinci Resolve и отсутствие сторонних "
+            "файлов с этим именем на пути Python."
+        )
 
     resolve = resolve_script.scriptapp("Resolve")
     if resolve is None:

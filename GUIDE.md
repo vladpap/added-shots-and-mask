@@ -41,6 +41,11 @@ located per platform (same table as the official example
 
 obtained via `DaVinciResolveScript.scriptapp("Resolve")`.
 
+Setting PYTHONPATH is not required: when the ordinary import fails, or
+yields a module without the `scriptapp` API (a shadowing file on the
+Python path), the script loads the module directly from the platform
+directory.
+
 ## Working conventions
 
 - SPEC.md is the single source of truth. Every behaviour change must update

@@ -34,8 +34,15 @@ the current project.
   - macOS: `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules/DaVinciResolveScript.py`
   - Windows: `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules\DaVinciResolveScript.py`
   - Linux: `/opt/resolve/Developer/Scripting/Modules/DaVinciResolveScript.py`
-  The module is first imported normally (it works when PYTHONPATH is set);
-  the per-platform path above is the fallback. Obtained via
+  The module is first imported normally (it works when PYTHONPATH is
+  set); the import is then checked for `scriptapp` — a shadowing file or
+  a truncated copy imports cleanly without the API — and the per-platform
+  path above is the fallback. The official bootstrap replaces its own
+  sys.modules entry with the fusionscript library while it executes, so
+  the fallback returns the swapped module, not the bootstrap object.
+  Hardened 2026-12-07 after a field failure where an unset PYTHONPATH
+  hit the fallback and the stale bootstrap object caused an
+  `AttributeError` on `scriptapp`. Obtained via
   `DaVinciResolveScript.scriptapp("Resolve")`.
 - Platform neutrality: the source folder comes from the command line and all
   filesystem work uses `pathlib` (no hardcoded POSIX paths), so the same
