@@ -7,11 +7,19 @@ What it does (the full rules live in SPEC.md):
 
 - reads a source folder of rendered shots: EXR sequences per shot folder,
   TIFF/PNG sequences per matte folder (mattes may be nested subfolders);
-- imports each shot as one sequence clip into the currently selected bin;
-- attaches each matte sequence to its shot clip as a matte;
-- skips mattes whose frame count differs from the shot's and reports them,
-  unmatched mattes, and unexpected media files (e.g. mp4/mov) in a final
-  report.
+- imports each shot as one sequence clip into the currently selected bin,
+  but only when its EXR resolution is not smaller than the reference
+  resolution (the open timeline's, else the project's); a skipped shot and
+  all its mattes go into the report;
+- attaches each matte sequence to its shot clip as a matte, but only when
+  its frame count and resolution equal the shot's;
+- skips mattes that differ from the shot's and reports them, skipped
+  shots, unmatched mattes, unexpected media files (e.g. mp4/mov), and any
+  mismatch between the mattes the script attached and the mattes Resolve
+  reports for a shot, in a final report;
+- warns when the open timeline's frame rate differs from the project's;
+  image files carry no FPS of their own — Resolve imports sequences at the
+  project/timeline frame rate.
 
 The script never creates, renames, or deletes bins or clips. It runs as an
 external Python process (venv) against an already running Resolve.
@@ -40,8 +48,9 @@ Usage:
 Terminal output:
 
 - Console messages are in Russian.
-- Red — errors and skipped mattes; yellow — warnings, unmatched mattes,
-  unexpected media; green — shot lines and the report summary.
+- Red — errors, skipped shots, and skipped mattes; yellow — warnings,
+  unmatched mattes, unexpected media; green — the per-shot results table
+  and the report summary.
 - Colors appear only when stdout is a TTY and `NO_COLOR` is unset; the
   legacy Windows console enables virtual-terminal mode automatically.
 

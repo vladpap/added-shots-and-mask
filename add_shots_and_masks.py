@@ -8,6 +8,15 @@ mismatched mattes are skipped and reported. Unmatched mattes and unexpected
 media files (e.g. mp4/mov) are reported but never imported. The script never
 creates, renames, or deletes bins or clips.
 
+Resolution rules, checked from the first frame of each sequence: a shot is
+imported only when its EXR resolution is not smaller than the reference
+resolution (the open timeline's, else the project's); a skipped shot and all
+its mattes go into the final report. A matte is attached only when its
+resolution equals the shot's; mismatches are skipped and reported. Image
+files carry no frame rate of their own — Resolve imports sequences at the
+project/timeline frame rate; a timeline frame rate differing from the
+project's produces a warning only.
+
 See SPEC.md for the full specification.
 """
 
@@ -15,6 +24,7 @@ import argparse
 import importlib.util
 import os
 import re
+import struct
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +49,20 @@ COLOR_ERROR = "\033[31m"
 COLOR_WARNING = "\033[33m"
 COLOR_SUCCESS = "\033[32m"
 COLOR_RESET = "\033[0m"
+
+# Per-shot result table: header labels, the columns that hold numbers
+# (right-aligned), and the gap between columns. Borderless by design.
+# The table shows what the script did; a shot whose attached-matte count
+# differs from the count Resolve reports goes into the report instead.
+SHOT_TABLE_HEADERS = (
+    "Шот",
+    "Кадры",
+    "Кадров",
+    "Разрешение",
+    "Кол-во масок",
+)
+SHOT_TABLE_RIGHT_ALIGNED_COLUMNS = (1, 2, 3, 4)
+SHOT_TABLE_COLUMN_GAP = "  "
 
 
 def colors_enabled() -> bool:
@@ -79,6 +103,41 @@ def error_exit(message: str) -> None:
     """Print a red error message to stderr and exit with code 1."""
     print(colored(message, COLOR_ERROR), file=sys.stderr)
     sys.exit(1)
+
+
+def format_shot_table(rows: list) -> str:
+    """Format per-shot result rows as a borderless aligned table.
+
+    Every column is padded to the width of its widest cell including the
+    header row, so all rows line up in clean vertical columns: the shot
+    name is left-aligned, all numeric columns right-aligned. Columns are
+    separated by SHOT_TABLE_COLUMN_GAP and no borders are drawn.
+
+    Args:
+        rows: one tuple per shot with five display strings, in the order
+            of SHOT_TABLE_HEADERS.
+
+    Returns:
+        The full table text: a header row followed by one row per shot.
+    """
+    widths = [
+        max([len(header)] + [len(row[column]) for row in rows])
+        for column, header in enumerate(SHOT_TABLE_HEADERS)
+    ]
+
+    def align_cell(text: str, column: int) -> str:
+        if column in SHOT_TABLE_RIGHT_ALIGNED_COLUMNS:
+            return text.rjust(widths[column])
+        return text.ljust(widths[column])
+
+    def format_cells(cells) -> str:
+        return SHOT_TABLE_COLUMN_GAP.join(
+            align_cell(cell, column) for column, cell in enumerate(cells)
+        ).rstrip()
+
+    lines = [format_cells(SHOT_TABLE_HEADERS)]
+    lines.extend(format_cells(row) for row in rows)
+    return "\n".join(lines)
 
 
 @dataclass
@@ -172,6 +231,255 @@ def choose_matte_extension(file_names: list) -> str:
                 counts[extension] += 1
                 break
     return max(MATTE_EXTENSIONS, key=lambda extension: counts[extension])
+
+
+class ImageHeaderError(Exception):
+    """Raised when an image file's header cannot be parsed as expected.
+
+    The message names the offending file and the reason, so the caller can
+    turn it into a console error with a clear path.
+    """
+
+
+def read_null_terminated_string(handle, file_path: Path) -> bytes:
+    """Read one null-terminated ASCII string from an open file handle.
+
+    Args:
+        handle: the file handle positioned at the string's first byte.
+        file_path: the file being read, used for error messages only.
+
+    Returns:
+        The string bytes without the terminating null.
+
+    Raises:
+        ImageHeaderError: when the end of the file is reached before the
+            null byte (truncated header).
+    """
+    characters = bytearray()
+    while True:
+        character = handle.read(1)
+        if not character:
+            raise ImageHeaderError(f"{file_path}: header ends mid-string")
+        if character == b"\x00":
+            return bytes(characters)
+        characters.extend(character)
+
+
+def read_exr_frame_resolution(file_path: Path) -> tuple:
+    """Read pixel width and height from one EXR file's header.
+
+    Parses the OpenEXR attribute list: magic number, a version/flags word
+    that is skipped, then null-terminated attribute name and type strings
+    with little-endian sizes, ending with an empty name. The resolution is
+    taken from the 'dataWindow' box2i attribute (falling back to
+    'displayWindow'); the box extent gives (xMax - xMin + 1, yMax - yMin + 1),
+    which is correct even when the window origin is negative.
+
+    Args:
+        file_path: path to the EXR file.
+
+    Returns:
+        (width, height) in pixels.
+
+    Raises:
+        ImageHeaderError: when the magic number, attribute structure, or
+            window attribute is missing or malformed.
+    """
+    with open(file_path, "rb") as handle:
+        if handle.read(4) != b"\x76\x2f\x31\x01":
+            raise ImageHeaderError(f"{file_path}: not an EXR file (bad magic)")
+        handle.read(4)  # version/flags word; the attribute walk only needs the skip
+        fallback_resolution = None
+        while True:
+            attribute_name = read_null_terminated_string(handle, file_path)
+            if not attribute_name:
+                break  # an empty name marks the end of the header
+            attribute_type = read_null_terminated_string(handle, file_path)
+            size_bytes = handle.read(4)
+            if len(size_bytes) != 4:
+                raise ImageHeaderError(f"{file_path}: truncated attribute size")
+            attribute_size = int.from_bytes(size_bytes, "little")
+            attribute_value = handle.read(attribute_size)
+            if len(attribute_value) != attribute_size:
+                raise ImageHeaderError(f"{file_path}: truncated attribute value")
+            if (
+                attribute_type == b"box2i"
+                and attribute_name in (b"dataWindow", b"displayWindow")
+                and attribute_size >= 16
+            ):
+                x_min, y_min, x_max, y_max = struct.unpack("<4i", attribute_value[:16])
+                resolution = (x_max - x_min + 1, y_max - y_min + 1)
+                if attribute_name == b"dataWindow":
+                    return resolution
+                fallback_resolution = resolution
+        if fallback_resolution is not None:
+            return fallback_resolution
+        raise ImageHeaderError(f"{file_path}: no dataWindow/displayWindow attribute")
+
+
+def read_png_frame_resolution(file_path: Path) -> tuple:
+    """Read pixel width and height from one PNG file's IHDR chunk.
+
+    Verifies the 8-byte PNG signature, then the first chunk: it must be
+    IHDR with at least 8 bytes of data, whose first two big-endian uint32
+    values are the width and height.
+
+    Args:
+        file_path: path to the PNG file.
+
+    Returns:
+        (width, height) in pixels.
+
+    Raises:
+        ImageHeaderError: when the signature or the IHDR chunk is missing
+            or malformed.
+    """
+    with open(file_path, "rb") as handle:
+        if handle.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ImageHeaderError(f"{file_path}: not a PNG file (bad signature)")
+        chunk_length = int.from_bytes(handle.read(4), "big")
+        if handle.read(4) != b"IHDR":
+            raise ImageHeaderError(f"{file_path}: first chunk is not IHDR")
+        if chunk_length < 8:
+            raise ImageHeaderError(f"{file_path}: IHDR chunk too short")
+        header = handle.read(chunk_length)
+        width = int.from_bytes(header[0:4], "big")
+        height = int.from_bytes(header[4:8], "big")
+    return width, height
+
+
+# TIFF first-IFD tags for the pixel dimensions, and the field types that
+# hold them as single values.
+TIFF_WIDTH_TAG = 256
+TIFF_HEIGHT_TAG = 257
+TIFF_SHORT_TYPE = 3
+TIFF_LONG_TYPE = 4
+
+
+def read_tiff_tag_value(entry: bytes, endian: str, file_path: Path) -> int:
+    """Return the value of one TIFF IFD entry read here.
+
+    Supports the single-value SHORT (type 3) and LONG (type 4) forms; the
+    SHORT value lives in the first two bytes of the 4-byte value field.
+
+    Args:
+        entry: the 12-byte IFD entry.
+        endian: '<' for little-endian files, '>' for big-endian ones.
+        file_path: the file being read, used for error messages only.
+
+    Returns:
+        The entry's integer value.
+
+    Raises:
+        ImageHeaderError: when the field type or count is not a supported
+            single-value form.
+    """
+    field_type, value_count = struct.unpack(endian + "HI", entry[2:8])
+    if field_type == TIFF_SHORT_TYPE and value_count == 1:
+        return struct.unpack(endian + "H", entry[8:10])[0]
+    if field_type == TIFF_LONG_TYPE and value_count == 1:
+        return struct.unpack(endian + "I", entry[8:12])[0]
+    raise ImageHeaderError(
+        f"{file_path}: unsupported TIFF tag type {field_type} with count {value_count}"
+    )
+
+
+def read_tiff_frame_resolution(file_path: Path) -> tuple:
+    """Read pixel width and height from one TIFF file's first IFD.
+
+    Reads the byte order ('II' little-endian, 'MM' big-endian), the 42
+    magic, then seeks to the first IFD and scans its entries for tag 256
+    (ImageWidth) and tag 257 (ImageLength). Big TIFF (64-bit offsets) and
+    stripped formats are not supported.
+
+    Args:
+        file_path: path to the TIFF file.
+
+    Returns:
+        (width, height) in pixels.
+
+    Raises:
+        ImageHeaderError: when the file is not a classic TIFF or the
+            width/height tags are missing or oddly typed.
+    """
+    with open(file_path, "rb") as handle:
+        byte_order = handle.read(2)
+        if byte_order == b"II":
+            endian = "<"
+        elif byte_order == b"MM":
+            endian = ">"
+        else:
+            raise ImageHeaderError(f"{file_path}: not a TIFF file (bad byte order)")
+        if struct.unpack(endian + "H", handle.read(2))[0] != 42:
+            raise ImageHeaderError(f"{file_path}: not a classic TIFF (magic != 42)")
+        ifd_offset = struct.unpack(endian + "I", handle.read(4))[0]
+        handle.seek(ifd_offset)
+        entry_count = struct.unpack(endian + "H", handle.read(2))[0]
+        width = None
+        height = None
+        for _entry_index in range(entry_count):
+            entry = handle.read(12)
+            if len(entry) != 12:
+                raise ImageHeaderError(f"{file_path}: truncated IFD")
+            tag = struct.unpack(endian + "H", entry[:2])[0]
+            if tag == TIFF_WIDTH_TAG:
+                width = read_tiff_tag_value(entry, endian, file_path)
+            elif tag == TIFF_HEIGHT_TAG:
+                height = read_tiff_tag_value(entry, endian, file_path)
+        if width is None or height is None:
+            raise ImageHeaderError(f"{file_path}: missing width/height tag")
+    return width, height
+
+
+def read_first_frame_resolution(sequence_folder) -> tuple:
+    """Read the pixel resolution from a sequence folder's first frame.
+
+    Dispatches on the folder's extension: EXR headers for shots, IHDR for
+    PNG mattes, first-IFD tags for TIFF mattes. Only the first frame is
+    read, by design (user decision of 2026-12-07).
+
+    Args:
+        sequence_folder: a SequenceFolder with at least one frame file.
+
+    Returns:
+        (width, height) in pixels.
+
+    Raises:
+        ImageHeaderError: when the folder has no frames, the extension is
+            unknown, or the header cannot be parsed.
+    """
+    if not sequence_folder.frame_files:
+        raise ImageHeaderError(f"{sequence_folder.path}: sequence has no frames")
+    first_frame_path = sequence_folder.frame_files[0]
+    extension = sequence_folder.extension.lower()
+    if extension == ".exr":
+        return read_exr_frame_resolution(first_frame_path)
+    if extension == ".png":
+        return read_png_frame_resolution(first_frame_path)
+    if extension in (".tiff", ".tif"):
+        return read_tiff_frame_resolution(first_frame_path)
+    raise ImageHeaderError(
+        f"{first_frame_path}: unsupported sequence extension '{extension}'"
+    )
+
+
+def read_resolution_or_exit(sequence_folder) -> tuple:
+    """Read a sequence's first-frame resolution; exit with a clear message on failure.
+
+    A header that cannot be parsed means corrupt delivery data; the run
+    stops instead of importing unverifiable media.
+
+    Args:
+        sequence_folder: the sequence whose first frame defines the
+            resolution.
+
+    Returns:
+        (width, height) in pixels.
+    """
+    try:
+        return read_first_frame_resolution(sequence_folder)
+    except ImageHeaderError as error:
+        error_exit(f"Не удалось прочитать разрешение файла: {error}")
 
 
 def scan_source_tree(source_root: Path):
@@ -343,6 +651,118 @@ def ensure_matte_api_available(media_storage) -> None:
         )
 
 
+@dataclass(frozen=True)
+class ReferenceVideoSettings:
+    """Resolution and frame rate that imported media is checked against.
+
+    Attributes:
+        width: reference width in pixels.
+        height: reference height in pixels.
+        frame_rate: reference frame rate in frames per second.
+        source_description: human-readable label of where the values came
+            from (the open timeline or the project settings).
+    """
+
+    width: int
+    height: int
+    frame_rate: float
+    source_description: str
+
+
+def read_video_setting(settings_object, key: str):
+    """Return one GetSetting value, or None when it is absent or blank.
+
+    Args:
+        settings_object: a Resolve Project or Timeline object exposing
+            GetSetting.
+        key: the setting key to read.
+
+    Returns:
+        The raw setting value, or None when the key yields nothing usable.
+    """
+    value = settings_object.GetSetting(key)
+    if value is None or value == "":
+        return None
+    return value
+
+
+def get_reference_video_settings(project) -> ReferenceVideoSettings:
+    """Return the reference resolution and frame rate for the checks.
+
+    The open timeline is the reference when one is open; otherwise the
+    project settings are. A timeline that lacks usable resolution values
+    falls back to the project. Both objects expose the same keys
+    ('timelineResolutionWidth', 'timelineResolutionHeight',
+    'timelineFrameRate'); see the scripting README section "Looking up
+    Project and Clip properties". Verified live on Resolve 20.3.0.10.
+
+    Args:
+        project: the current Resolve project object.
+
+    Returns:
+        ReferenceVideoSettings with integer width and height and a float
+        frame rate.
+
+    Exits with a clear message when no usable reference can be read.
+    """
+    timeline = project.GetCurrentTimeline()
+    candidate_objects = []
+    if timeline is not None:
+        candidate_objects.append((timeline, f"таймлайн '{timeline.GetName()}'"))
+    candidate_objects.append((project, "проект"))
+    for settings_object, source_description in candidate_objects:
+        width = read_video_setting(settings_object, "timelineResolutionWidth")
+        height = read_video_setting(settings_object, "timelineResolutionHeight")
+        frame_rate = read_video_setting(settings_object, "timelineFrameRate")
+        if width is None or height is None or frame_rate is None:
+            continue
+        try:
+            return ReferenceVideoSettings(
+                width=int(width),
+                height=int(height),
+                frame_rate=float(frame_rate),
+                source_description=source_description,
+            )
+        except (TypeError, ValueError):
+            continue
+    error_exit(
+        "Не удалось прочитать эталонные разрешение и частоту кадров из "
+        "настроек проекта или таймлайна (ключи timelineResolutionWidth, "
+        "timelineResolutionHeight, timelineFrameRate)."
+    )
+
+
+def warn_on_frame_rate_mismatch(project) -> None:
+    """Warn when the open timeline's frame rate differs from the project's.
+
+    Image sequences carry no frame rate of their own: Resolve imports them
+    at the project/timeline frame rate. A timeline frame rate that differs
+    from the project's is a warning only — the run continues (user
+    decision of 2026-12-07).
+    """
+    timeline = project.GetCurrentTimeline()
+    if timeline is None:
+        return
+    project_frame_rate = read_video_setting(project, "timelineFrameRate")
+    timeline_frame_rate = read_video_setting(timeline, "timelineFrameRate")
+    if project_frame_rate is None or timeline_frame_rate is None:
+        return
+    try:
+        project_value = float(project_frame_rate)
+        timeline_value = float(timeline_frame_rate)
+    except (TypeError, ValueError):
+        return
+    if project_value != timeline_value:
+        print(
+            colored(
+                f"ПРЕДУПРЕЖДЕНИЕ: частота кадров таймлайна "
+                f"'{timeline.GetName()}' ({timeline_value:g}) отличается от "
+                f"частоты кадров проекта ({project_value:g}).",
+                COLOR_WARNING,
+            )
+        )
+
+
 def import_shot_clip(media_pool, shot: SequenceFolder):
     """Import one shot sequence as a single clip; return its MediaPoolItem.
 
@@ -424,6 +844,16 @@ def main(argv=None) -> int:
     media_storage = resolve.GetMediaStorage()
     ensure_matte_api_available(media_storage)
 
+    reference = get_reference_video_settings(project)
+    print(
+        colored(
+            f"Эталон: {reference.width}x{reference.height} @ "
+            f"{reference.frame_rate:g} fps ({reference.source_description}).",
+            COLOR_SUCCESS,
+        )
+    )
+    warn_on_frame_rate_mismatch(project)
+
     shots, mattes, unexpected_media = scan_source_tree(source_folder)
     skipped_mattes = []
     unmatched_mattes = []
@@ -432,7 +862,20 @@ def main(argv=None) -> int:
             unmatched_mattes.append(matte)
 
     imported_shots = 0
+    skipped_shots = []
+    shot_table_rows = []
+    matte_count_mismatches = []
     for shot in shots:
+        shot_resolution = read_resolution_or_exit(shot)
+        if (
+            shot_resolution[0] < reference.width
+            or shot_resolution[1] < reference.height
+        ):
+            shot_mattes = [
+                matte for matte in mattes if match_matte_to_shot(matte, shots) is shot
+            ]
+            skipped_shots.append((shot, shot_resolution, shot_mattes))
+            continue
         shot_item = import_shot_clip(media_pool, shot)
         imported_shots += 1
         attached_count = 0
@@ -440,41 +883,85 @@ def main(argv=None) -> int:
             if match_matte_to_shot(matte, shots) is not shot:
                 continue
             if matte.frame_count != shot.frame_count:
-                skipped_mattes.append((shot, matte))
+                skipped_mattes.append(
+                    (
+                        shot,
+                        matte,
+                        f"кадров у маски={matte.frame_count}, "
+                        f"кадров у шота={shot.frame_count}",
+                    )
+                )
+                continue
+            matte_resolution = read_resolution_or_exit(matte)
+            if matte_resolution != shot_resolution:
+                skipped_mattes.append(
+                    (
+                        shot,
+                        matte,
+                        f"разрешение маски {matte_resolution[0]}x"
+                        f"{matte_resolution[1]} не совпал с разрешением "
+                        f"шота {shot_resolution[0]}x{shot_resolution[1]}",
+                    )
+                )
                 continue
             attach_matte(media_storage, shot_item, matte)
             attached_count += 1
         attached_mattes = media_pool.GetClipMatteList(shot_item)
-        print(
-            colored(
-                f"шот {shot.path.name} [{shot.first_frame}-{shot.last_frame}] "
-                f"кадров={shot.frame_count} подцеплено масок={attached_count} "
-                f"масок в бине={len(attached_mattes)}",
-                COLOR_SUCCESS,
+        if attached_count != len(attached_mattes):
+            matte_count_mismatches.append(
+                (shot.path.name, attached_count, len(attached_mattes))
+            )
+        shot_table_rows.append(
+            (
+                shot.path.name,
+                f"[{shot.first_frame}-{shot.last_frame}]",
+                str(shot.frame_count),
+                f"{shot_resolution[0]}x{shot_resolution[1]}",
+                str(attached_count),
             )
         )
 
-    print(
-        colored(
-            f"\nОтчёт: импортировано шотов: {imported_shots}, "
-            f"найдено папок масок: {len(mattes)}.",
-            COLOR_SUCCESS,
-        )
-    )
-    if skipped_mattes:
+    if shot_table_rows:
+        print(colored(format_shot_table(shot_table_rows), COLOR_SUCCESS))
+
+    summary_parts = [f"импортировано шотов: {imported_shots}"]
+    if skipped_shots:
+        summary_parts.append(f"пропущено шотов: {len(skipped_shots)}")
+    summary_parts.append(f"найдено папок масок: {len(mattes)}")
+    print(colored("\nОтчёт: " + ", ".join(summary_parts) + ".", COLOR_SUCCESS))
+    if skipped_shots:
         print(
             colored(
-                "Пропущенные маски (количество кадров не совпало с шотом):",
+                f"Пропущенные шоты (разрешение меньше эталонного "
+                f"{reference.width}x{reference.height}):",
                 COLOR_ERROR,
             )
         )
-        for shot, matte in skipped_mattes:
+        for shot, shot_resolution, shot_mattes in skipped_shots:
             print(
                 colored(
-                    f"  {matte.path.name}: кадров у маски="
-                    f"{matte.frame_count}, кадров у шота={shot.frame_count}",
+                    f"  {shot.path.name}: разрешение "
+                    f"{shot_resolution[0]}x{shot_resolution[1]}",
                     COLOR_ERROR,
                 )
+            )
+            for matte in shot_mattes:
+                print(
+                    colored(
+                        f"    не импортирована маска: {matte.path.name}",
+                        COLOR_ERROR,
+                    )
+                )
+    if skipped_mattes:
+        print(
+            colored(
+                "Пропущенные маски (кадры или разрешение не совпали с шотом):",
+                COLOR_ERROR,
+            )
+        )
+        for shot, matte, reason in skipped_mattes:
+            print(
+                colored(f"  {matte.path.name}: {reason}", COLOR_ERROR)
             )
     if unmatched_mattes:
         print(
@@ -489,6 +976,22 @@ def main(argv=None) -> int:
         print(colored("Неожиданные медиафайлы (не импортированы):", COLOR_WARNING))
         for path in unexpected_media:
             print(colored(f"  {path}", COLOR_WARNING))
+    if matte_count_mismatches:
+        print(
+            colored(
+                "Несовпадение числа масок (сколько подцепил скрипт / "
+                "сколько сообщает Resolve):",
+                COLOR_ERROR,
+            )
+        )
+        for shot_name, attached_count, reported_count in matte_count_mismatches:
+            print(
+                colored(
+                    f"  {shot_name}: подцеплено {attached_count}, "
+                    f"в бине {reported_count}",
+                    COLOR_ERROR,
+                )
+            )
     return 0
 
 

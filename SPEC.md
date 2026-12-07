@@ -87,10 +87,16 @@ Example: `/Volumes/home01d/Work/FinalCredits/che3/20261203/20261203_1`.
 - **Critical check (hard stop):** the bin must be empty
   (`Folder.GetClipList()` returns no items). If it is not empty, the script
   aborts before importing anything.
-- **Hard rule:** a matte folder is imported only if its frame count equals
-  the shot's frame count. A matte folder with a different count is never
-  imported; the run skips it and continues with the next matte/shot. Every
-  skipped matte is listed in the final report.
+- **Hard rule:** a matte folder is imported only if its frame count and its
+  resolution both equal the shot's. A matte folder that differs in either is
+  never imported; the run skips it and continues with the next matte/shot.
+  Every skipped matte is listed in the final report with the reason and both
+  values.
+- **Resolution gate:** a shot is imported only if its EXR resolution is not
+  smaller than the reference resolution (the open timeline's, else the
+  project's; first frame of the sequence). A smaller shot is not imported
+  together with its mattes and appears in the final report; the run
+  continues. See section 6, steps 4 and 7.
 - Shot clip label: `<SHOT>_v<VER>.[<first>-<last>].exr` — the standard
   Resolve label for an imported image sequence. [verified live: the
   clipInfo import produced exactly `CIR002_0010_v007.[1001-1056].exr`.]
@@ -116,9 +122,22 @@ Example: `/Volumes/home01d/Work/FinalCredits/che3/20261203/20261203_1`.
   the given clip; the API equivalent of the Finder context menu *Add to
   Media Pool as a Matte*. Reached via `resolve.GetMediaStorage()`.
 - `MediaPool.GetClipMatteList(MediaPoolItem)` (line 240) — verification.
+- `Project:GetSetting(key)` and `Timeline:GetSetting(key)` (README section
+  "Looking up Project and Clip properties"; a call without arguments returns
+  a snapshot of all queryable keys). Keys used by the script:
+  `timelineResolutionWidth`, `timelineResolutionHeight`,
+  `timelineFrameRate`. [verified live 2026-12-07 on Resolve 20.3.0.10:
+  width/height come back as strings, frame rate as float; the Timeline
+  object exposes the same keys and currently matches the project, but may
+  diverge when a timeline is adjusted by hand.]
+- `Project:GetCurrentTimeline()` — the open timeline or None; decides
+  whether the timeline or the project is the reference.
 
 Not used, reserved for future discussion: `MediaPool.DeleteClipMattes`
-(line 242), `MediaPool.DeleteClips` (line 234).
+(line 242), `MediaPool.DeleteClips` (line 234), `MediaPoolItem:GetClipProperty`
+(which does report `FPS` and `Resolution` per clip — available for future
+post-import verification, but not used: the FPS check is warning-only by
+user decision of 2026-12-07).
 
 ## 6. Script behaviour
 
@@ -145,7 +164,15 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    non-empty bin. Then verify the running build provides
    `MediaStorage.AddClipMattesToMediaPool`; exit before scanning or
    importing when it does not.
-4. Scan the source tree and classify directories:
+4. Read the reference video settings: the open timeline's
+   `timelineResolutionWidth`/`timelineResolutionHeight` when a timeline is
+   open, otherwise the project's (user decision of 2026-12-07); print the
+   reference in green. When an open timeline's `timelineFrameRate` differs
+   from the project's, print a yellow warning and continue (warning only,
+   user decision of 2026-12-07). Image files carry no frame rate of their
+   own — Resolve imports sequences at the project/timeline frame rate. Exit
+   with a clear error when no usable reference can be read.
+5. Scan the source tree and classify directories:
    - shot: a directory directly containing an `.exr` sequence;
    - matte: a directory whose name contains `matte` or `mask`, or that
      directly contains a `.tiff`/`.tif`/`.png` sequence, at any depth (top
@@ -153,23 +180,38 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    - ignored: directories with neither (e.g. the `.rules` folders with `.json`
      metadata seen in real deliveries).
    Shots are processed in alphabetical order.
-5. Match each matte to the shot whose base name (the shot folder name minus
+6. Match each matte to the shot whose base name (the shot folder name minus
    the trailing `_v<VER>`) is a prefix of the matte folder name; a matte
    without a matching shot is reported as unmatched and not imported.
-6. For each shot, compare every matched matte folder's frame count (computed
-   from its files) against the shot's count. Mismatches are recorded for the
-   final report; those matte folders are skipped during import.
-7. For each shot: compute the frame range from its files; import one clipInfo
+7. Per-shot resolution gate (user decision of 2026-12-07): parse the first
+   EXR frame's resolution (the `dataWindow` attribute, falling back to
+   `displayWindow`). When it is smaller than the reference resolution in
+   either dimension, the shot is not imported together with all of its
+   mattes; it is recorded for the final report (shot, its resolution, its
+   matte folders) and the run continues with the next shot. A header that
+   cannot be parsed is a fatal error (corrupt delivery data): exit with a
+   clear message.
+8. For each shot: compute the frame range from its files; import one clipInfo
    entry via `ImportMedia`.
-8. For each matched matte folder of the shot: if its frame count differs from
-   the shot's, skip it (already recorded for the report); otherwise collect
-   the sorted frame paths, attach them with `AddClipMattesToMediaPool`, and
-   verify with `GetClipMatteList`.
-9. Print a per-shot summary (frame range, imported matte count), then a final
-   report listing: skipped mattes (shot, matte folder, both counts),
-   unmatched mattes, and unexpected media files found anywhere in the tree
-   (e.g. `.mp4`, `.mov`) with their paths. Exit code 0 on success, non-zero
-   with a message on failure.
+9. For each matched matte folder of the shot: first compare frame counts — a
+   difference from the shot's skips the matte (recorded for the report).
+   Otherwise parse the first frame's resolution; a difference from the
+   shot's resolution also skips the matte (recorded for the report with both
+   resolutions). Otherwise collect the sorted frame paths, attach them with
+   `AddClipMattesToMediaPool`, and verify with `GetClipMatteList`. Only the
+   first frame of each sequence is parsed (user decision of 2026-12-07).
+10. Print the per-shot results as one borderless aligned table (columns:
+    shot, frame range, frame count, resolution, matte count; the shot name
+    left-aligned, the numeric columns right-aligned, columns padded to
+    their widest cell). Then print the final report listing: skipped shots
+    (with their matte folders), skipped mattes (shot, matte folder, reason
+    — frame count or resolution, with both values), unmatched mattes, and
+    unexpected media files found anywhere in the tree (e.g. `.mp4`, `.mov`)
+    with their paths. When a shot's attached-matte count differs from the
+    count `GetClipMatteList` reports for it, a red line with both numbers
+    is printed at the end of the report (user instruction of 2026-12-07).
+    Exit code 0 on success — skipped shots and mattes do not change it;
+    non-zero with a message on failure.
 
 Safety invariant: the script only adds. It never deletes, renames, or
 overwrites existing media pool items. A non-empty bin is an error, not a
@@ -191,6 +233,16 @@ Still open:
 
 - PNG matte sequences are not covered by any real delivery yet; the PNG path
   is implemented per spec but untested live.
+- A rerun on 2026-12-07 with the resolution and frame-rate checks enabled
+  (bin `20261203_1`, 16 shots, 36 mattes, exit 0) confirmed the new checks
+  live: every shot and matte parsed to 2048x858, equal to the open
+  timeline's reference (`REEL_F_260708`, 24 fps, so no mismatch warning);
+  nothing was skipped. The reference line reads the open timeline first:
+  "Эталон: 2048x858 @ 24 fps (таймлайн 'REEL_F_260708')". The header
+  parsers were additionally checked against synthetic PNG/TIFF files and
+  against a corrupt EXR (clear error). The skip branches (shot smaller than
+  the reference, matte resolution mismatch, FPS-mismatch warning) have not
+  been exercised by a delivery that actually contains those cases.
 
 ## 8. Acceptance criteria
 
@@ -199,6 +251,17 @@ Still open:
 - Running on a non-empty bin aborts with a clear message and imports nothing.
 - A matte folder whose frame count differs from its shot's is not imported,
   the run continues, and the final report lists it with both counts.
+- A matte folder whose resolution differs from its shot's is not imported,
+  the run continues, and the final report lists it with both resolutions.
+- A shot whose EXR resolution is smaller than the reference resolution (the
+  open timeline's, else the project's) is not imported; it and its matte
+  folders appear in the final report and the run continues.
+- An open timeline whose frame rate differs from the project's produces a
+  yellow warning; the run continues.
+- An unreadable reference resolution/frame rate, or an unparsable first-frame
+  header, produces a clear error and a non-zero exit code.
+- A shot whose attached-matte count differs from the count Resolve reports
+  for it produces a red report line at the end with both numbers.
 - A PNG matte sequence is imported the same way as a TIFF one.
 - A nested mask subfolder is imported as a matte of the matching shot.
 - `.mp4`/`.mov` files are not imported and appear in the final report.
