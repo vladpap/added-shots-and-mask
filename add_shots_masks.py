@@ -751,23 +751,65 @@ def check_exr_size_outliers(sequence_folder):
     return None
 
 
+def check_frame_continuity(sequence_folder):
+    """Return a reason when a sequence has a gap in its frame numbering.
+
+    The frames of a shot or a matte must run consecutively: every frame
+    number between the first and the last must be present. A missing
+    frame in the middle means the delivery is incomplete, so the
+    sequence fails integrity for any format. Absence at the start or
+    the end is not a gap: a legitimately shorter sequence still passes.
+
+    Args:
+        sequence_folder: the sequence to check.
+
+    Returns:
+        None when the numbering is consecutive, otherwise a Russian
+        reason string naming the first missing frame.
+    """
+    frame_numbers = []
+    for file_path in sequence_folder.frame_files:
+        _base_name, _dot, frame_text = Path(file_path).stem.rpartition(".")
+        frame_numbers.append(int(frame_text))
+    frame_numbers.sort()
+    for index in range(1, len(frame_numbers)):
+        previous_frame = frame_numbers[index - 1]
+        current_frame = frame_numbers[index]
+        if current_frame != previous_frame + 1:
+            return (
+                f"разрыв нумерации кадров: отсутствует кадр {previous_frame + 1} "
+                f"(между {previous_frame} и {current_frame})"
+            )
+    return None
+
+
 def check_sequence_integrity(sequence_folder):
     """Run the integrity checks for one shot or matte sequence.
 
-    Per-file checks dispatch on the sequence extension: EXR files get a
-    structural check (header plus line offset table), TIFF files a
-    structural check plus deflate decompression with Adler-32, PNG files
-    a per-chunk CRC walk. EXR sequences additionally get the statistical
-    size check — EXR pixel data is not decompressed, which would be too
-    slow for large deliveries. A zero-byte file fails for any format.
+    The frame numbering must be consecutive: a gap in the middle (a
+    missing frame) fails the sequence for any format; the continuity
+    check runs first, at the very beginning, before every other check
+    (user instruction of 2026-12-08). Per-file checks dispatch on the sequence
+    extension: EXR files get a structural check (header plus line offset
+    table), TIFF files a structural check plus deflate decompression
+    with Adler-32, PNG files a per-chunk CRC walk. EXR sequences
+    additionally get the statistical size check — EXR pixel data is not
+    decompressed, which would be too slow for large deliveries. A
+    zero-byte file fails for any format.
 
     Args:
         sequence_folder: the sequence to check.
 
     Returns:
         None when every file passes, otherwise a Russian reason string
-        naming the first offending file.
+        naming the first problem found.
     """
+    # Continuity runs first, at the very beginning: a sequence with a
+    # gap in the middle is invalid for any format, whatever its files
+    # contain (user instruction of 2026-12-08).
+    continuity_reason = check_frame_continuity(sequence_folder)
+    if continuity_reason is not None:
+        return continuity_reason
     files = sequence_folder.frame_files
     if not files:
         return None  # name-only folders are handled by the frame-count rule
@@ -1284,7 +1326,8 @@ def build_window() -> None:
 
     Follows the to_clip_name.py pattern: a Browse button opens the native
     folder dialog (fusion.RequestDir when the build provides it), and the
-    Cancel button closes the window like the window Close. The folder
+    "Закрыть" button and the window Close both close the console and the
+    window. The folder
     field starts empty on every launch; the remembered folder only seeds
     the next dialog's starting location. update_window_state is the single
     place that keeps the destination field, the Run button, and the status
@@ -1293,11 +1336,15 @@ def build_window() -> None:
     says the run is ready (green), with a yellow "разные имена" warning
     when the bin name differs from the folder name. The Refresh button
     re-reads the state because the scripting API has no change events for
-    the selection. The Console button shows the Fusion console where the
-    progress is streamed (fusion.ShowConsole, verified present in build
-    20.3.0.10 by introspection). The import runs synchronously inside the
-    Run handler: console output streams the progress, the status line
-    shows the final summary.
+    the selection. The import runs synchronously inside the Run handler:
+    console output streams the progress, the status line shows the final
+    summary. The Fusion console is opened at startup and re-checked
+    before the import whenever it is closed, so the streamed progress
+    is always visible (fusion.ShowConsole / IsConsoleShowing, verified
+    present in build 20.3.0.10 by introspection; ShowConsole toggles,
+    so it is only called while the console is hidden). While the
+    import runs, the action buttons are disabled so queued clicks
+    cannot fire after it (no double-run, no mid-run cancel).
 
     Returns:
         None.
@@ -1350,10 +1397,9 @@ def build_window() -> None:
                         "Enabled": False,
                     }),
                     ui.HGap({"Weight": 1}),
-                    ui.Button({"ID": "ConsoleBtn", "Text": "Консоль"}),
                     ui.Button({
                         "ID": "CancelBtn",
-                        "Text": "Отмена",
+                        "Text": "Закрыть",
                         "Enabled": True,
                     }),
                     #ui.HGap({"Weight": 1}),
@@ -1443,20 +1489,60 @@ def build_window() -> None:
             set_status("Готов к запуску", StatusColor.SUCCESS)
         items["RunBtn"].Enabled = True
 
+    def repaint_element(element) -> None:
+        """Force an element's visual update while the event loop is blocked.
+
+        The import runs inside the Run handler, so queued repaints do not
+        happen until it returns; Repaint forces an immediate one. Not
+        every build's elements expose it, and a failure here must never
+        break the run, so any error is ignored: the element still redraws
+        when the loop resumes.
+
+        Args:
+            element: the window element to repaint.
+
+        Returns:
+            None.
+        """
+        try:
+            element.Repaint()
+        except Exception:
+            pass
+
+    def set_buttons_during_run(running: bool) -> None:
+        """Disable the action buttons while the import runs, restore after.
+
+        Clicks made during the blocked import would be queued until it
+        finishes; disabled buttons drop those queued clicks, which
+        prevents a double-run and keeps a mid-run Cancel from closing
+        the window before its summary is seen. RunBtn is disabled at the
+        start and left to update_window_state when the run finishes, so
+        it returns to the state the conditions require.
+
+        Args:
+            running: True while the import runs, False when it is over.
+
+        Returns:
+            None.
+        """
+        for button_id in ("BrowseBtn", "CancelBtn", "RefreshBtn"):
+            items[button_id].Enabled = not running
+            repaint_element(items[button_id])
+        if running:
+            items["RunBtn"].Enabled = False
+            repaint_element(items["RunBtn"])
+
     def on_close(ev) -> None:
-        disp.ExitLoop()
+        """Close the console (when open) and leave the run loop.
 
-    def on_cancel_clicked(ev) -> None:
-        """Close the window without importing, like the window Close."""
-        disp.ExitLoop()
-
-    def on_console_clicked(ev) -> None:
-        """Show the Fusion console where the run progress is streamed."""
+        Bound to both the title-bar Close and the "Закрыть" button: the
+        script opened the console, so closing the window closes it too.
+        ShowConsole toggles the console, so it is called only while the
+        console is visible (guarded by IsConsoleShowing).
+        """
         if fusion.IsConsoleShowing():
-            set_status("Консоль уже открыта", StatusColor.INFO)
-            return
-        fusion.ShowConsole()
-        set_status("Консоль открыта", StatusColor.INFO)
+            fusion.ShowConsole()
+        disp.ExitLoop()
 
     def on_refresh_clicked(ev) -> None:
         """Re-read the window state; the bin may have changed in Resolve."""
@@ -1501,6 +1587,12 @@ def build_window() -> None:
             return
         source_folder = Path(source_text)
         set_status("Выполняется импорт... (прогресс — в консоли)", StatusColor.INFO)
+        repaint_element(items["Status"])
+        # Make sure the console with the run progress is visible before
+        # the event loop blocks for the synchronous import.
+        if not fusion.IsConsoleShowing():
+            fusion.ShowConsole()
+        set_buttons_during_run(True)
         try:
             summary = run_import(resolve, source_folder)
             set_status(f"Готово. {summary}", StatusColor.SUCCESS)
@@ -1508,15 +1600,16 @@ def build_window() -> None:
             set_status(f"Ошибка. {error}", StatusColor.ERROR)
             print(f"ОШИБКА: {error}")
         finally:
-            # A successful run fills the bin; refresh the button and the
-            # destination field without overwriting the final summary.
+            set_buttons_during_run(False)
+            # A successful run fills the bin; refresh the Run button and
+            # the destination field without overwriting the final summary.
             update_window_state(write_status=False)
 
     win.On["Main_window"].Close = on_close
     win.On.BrowseBtn.Clicked = on_browse_clicked
     win.On.RunBtn.Clicked = on_run_clicked
-    win.On.CancelBtn.Clicked = on_cancel_clicked
-    win.On.ConsoleBtn.Clicked = on_console_clicked
+    # The "Закрыть" button closes like the title-bar Close.
+    win.On.CancelBtn.Clicked = on_close
     win.On.RefreshBtn.Clicked = on_refresh_clicked
     win.On.SourceDir.TextChanged = on_source_dir_changed
 
@@ -1532,6 +1625,11 @@ def build_window() -> None:
     update_window_state()
 
     win.Show()
+    # Show the console when it is closed: it is where the run progress
+    # streams. ShowConsole toggles the console when it is already visible,
+    # so it must not be called unconditionally.
+    if not fusion.IsConsoleShowing():
+        fusion.ShowConsole()
     disp.RunLoop()
     win.Hide()
     print("Окно закрыто; работа скрипта завершена.")
