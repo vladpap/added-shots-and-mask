@@ -13,3 +13,6 @@ scratch/
 
 # Generated HTML report
 import_reports.html
+
+# Local agent skills (project-local, not part of the repository)
+.dsh/
