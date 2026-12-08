@@ -5,10 +5,12 @@ source folder rules, resolution and integrity checks, and reporting, but
 running inside the Resolve process (Workspace > Scripts > Utility).
 Differences from the external version: the `resolve` API object is
 injected (no connection code), console output is plain text (the Resolve
-console does not render ANSI colors), there is no HTML report, and a
-small window follows the to_clip_name.py pattern — a native folder picker
-(fusion.RequestDir) and a colored status line. The last chosen source
-folder is remembered in add_shots_masks_source.conf next to the scripts.
+console does not render ANSI colors), the HTML report is replaced by a
+cumulative plain-text report (import_reports.txt, one entry per
+successful run, next to the script), and a small window follows the
+to_clip_name.py pattern — a native folder picker (fusion.RequestDir) and
+a colored status line. The last chosen source folder is remembered in
+add_shots_masks_source.conf next to the scripts.
 
 Environment facts verified by probe on 2026-12-08: embedded Python 3.12,
 `resolve`/`fusion`/`bmd` globals present, full media pool API available,
@@ -21,8 +23,10 @@ import os
 import re
 import statistics
 import struct
+import sys
 import zlib
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -80,6 +84,14 @@ SETTINGS_DIRECTORY = os.path.expanduser(
     "~/Library/Application Support/Blackmagic Design/DaVinci Resolve/"
     "Fusion/Scripts/Utility"
 )
+
+# The cumulative text report lives next to the script, in the same folder
+# that holds the settings, and accumulates one entry per successful run.
+# Each entry is headed by a rule line, the header (bin · project ·
+# timestamp), and another rule line; the rules both mark the start of an
+# entry and separate consecutive entries in the long file.
+REPORT_FILE_NAME = "import_reports.txt"
+REPORT_RULE = "=" * 80
 
 
 class ImageHeaderError(Exception):
@@ -149,6 +161,106 @@ def save_last_source_folder(directory: str) -> None:
             setting_file.write(directory)
     except OSError as error:
         print(f"Не удалось сохранить путь: {error}")
+
+
+def report_file_path() -> str:
+    """Return the full path of the cumulative text report file.
+
+    The report lives next to the script, in the same folder that holds
+    the settings file.
+
+    Returns:
+        Absolute path of the report file.
+    """
+    return os.path.join(SETTINGS_DIRECTORY, REPORT_FILE_NAME)
+
+
+class OutputTee:
+    """Mirror writes to the original stream into an in-memory buffer.
+
+    The run prints its progress and report to the console as usual; the
+    tee keeps the same text for the cumulative text report. Attribute
+    access falls back to the original stream, so the wrapper stands in
+    for it everywhere; the embedded console stream lacks some attributes
+    a real terminal has, so nothing about it may be assumed.
+
+    Attributes:
+        original_stream: the stream the wrapper replaces during a run.
+    """
+
+    def __init__(self, original_stream):
+        self.original_stream = original_stream
+        self._buffer = []
+
+    def write(self, text):
+        """Write to the original stream and keep a copy in the buffer."""
+        self.original_stream.write(text)
+        self._buffer.append(text)
+        return len(text)
+
+    def flush(self):
+        """Flush the original stream."""
+        self.original_stream.flush()
+
+    def get_text(self) -> str:
+        """Return everything captured so far, in order."""
+        return "".join(self._buffer)
+
+    def __getattr__(self, name):
+        """Delegate unknown attributes to the original stream.
+
+        Guarded against recursion for the wrapper's own slots, which may
+        be accessed before __init__ assigns them.
+        """
+        if name in ("original_stream", "_buffer"):
+            raise AttributeError(name)
+        return getattr(self.original_stream, name)
+
+
+def format_report_entry(bin_name: str, project_name: str, console_text: str) -> str:
+    """Build one cumulative text report entry for a finished run.
+
+    The entry starts like the HTML report's section header: the bin, the
+    project, and the local timestamp on one line, between two rule
+    lines. The rule lines both mark the start of an entry and separate
+    consecutive entries. The run's captured console output follows.
+
+    Args:
+        bin_name: the media pool bin the run imported into.
+        project_name: the Resolve project the run imported into.
+        console_text: the run's captured console output.
+
+    Returns:
+        The full entry text, ending with two blank lines.
+    """
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    header_line = (
+        f"Бин: '{bin_name}' · Проект: '{project_name}' · {timestamp}"
+    )
+    return (
+        f"{REPORT_RULE}\n{header_line}\n{REPORT_RULE}\n\n"
+        f"{console_text.rstrip()}\n\n\n"
+    )
+
+
+def append_report_entry(entry: str) -> None:
+    """Append one entry to the cumulative text report file.
+
+    The file is created when missing; a failure is reported on the
+    console and never raised — losing the report log must not break a
+    run that already finished importing.
+
+    Args:
+        entry: the formatted entry text.
+
+    Returns:
+        None.
+    """
+    try:
+        with open(report_file_path(), "a", encoding="utf-8") as report_file:
+            report_file.write(entry)
+    except OSError as error:
+        print(f"Не удалось сохранить отчёт: {error}")
 
 
 class StatusColor(Enum):
@@ -1083,7 +1195,10 @@ def run_import(resolve, source_folder: Path) -> str:
     Ports the external script's main flow: bin checks, reference settings,
     scan, per-shot resolution and integrity gates, import, matte attach,
     streamed results, and the final report. Skipped shots and mattes are
-    reported but do not abort the run; fatal conditions raise.
+    reported but do not abort the run; fatal conditions raise. After a
+    successful run, the run's captured console output is appended to the
+    cumulative text report next to the script (import_reports.txt); a
+    fatal run appends nothing.
 
     Args:
         resolve: the Resolve application object (the injected global).
@@ -1112,6 +1227,46 @@ def run_import(resolve, source_folder: Path) -> str:
     media_storage = resolve.GetMediaStorage()
     ensure_matte_api_available(media_storage)
 
+    # Capture the run's console output for the cumulative text report:
+    # the tee mirrors every print into a buffer, the finally block
+    # restores the stream even when a fatal condition raises, and the
+    # entry is appended only after a successful run.
+    bin_name = current_bin.GetName()
+    project_name = project.GetName()
+    collector = OutputTee(sys.stdout)
+    sys.stdout = collector
+    try:
+        summary = _run_import_body(
+            project, media_pool, media_storage, source_folder
+        )
+    finally:
+        sys.stdout = collector.original_stream
+    append_report_entry(
+        format_report_entry(bin_name, project_name, collector.get_text())
+    )
+    return summary
+
+
+def _run_import_body(project, media_pool, media_storage, source_folder: Path) -> str:
+    """Run the scan, gates, import, and report of one import.
+
+    The console-facing part of run_import, separated so the caller can
+    wrap it in the output tee. Prints the reference settings line, the
+    streamed per-shot results, and the final report; returns the summary
+    string. Fatal conditions raise ImportRunError.
+
+    Args:
+        project: the current Resolve project object.
+        media_pool: the project's media pool.
+        media_storage: the application's media storage (matte API).
+        source_folder: the source folder to import from.
+
+    Returns:
+        The short Russian summary string for the status line.
+
+    Raises:
+        ImportRunError: on a failed import or matte attach.
+    """
     reference = get_reference_video_settings(project)
     print(
         f"Эталон: {reference.width}x{reference.height} @ "
