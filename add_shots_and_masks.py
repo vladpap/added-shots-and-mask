@@ -960,23 +960,65 @@ def check_exr_size_outliers(sequence_folder):
     return None
 
 
+def check_frame_continuity(sequence_folder):
+    """Return a reason when a sequence has a gap in its frame numbering.
+
+    The frames of a shot or a matte must run consecutively: every frame
+    number between the first and the last must be present. A missing
+    frame in the middle means the delivery is incomplete, so the
+    sequence fails integrity for any format. Absence at the start or
+    the end is not a gap: a legitimately shorter sequence still passes.
+
+    Args:
+        sequence_folder: the sequence to check.
+
+    Returns:
+        None when the numbering is consecutive, otherwise a Russian
+        reason string naming the first missing frame.
+    """
+    frame_numbers = []
+    for file_path in sequence_folder.frame_files:
+        _base_name, _dot, frame_text = Path(file_path).stem.rpartition(".")
+        frame_numbers.append(int(frame_text))
+    frame_numbers.sort()
+    for index in range(1, len(frame_numbers)):
+        previous_frame = frame_numbers[index - 1]
+        current_frame = frame_numbers[index]
+        if current_frame != previous_frame + 1:
+            return (
+                f"разрыв нумерации кадров: отсутствует кадр {previous_frame + 1} "
+                f"(между {previous_frame} и {current_frame})"
+            )
+    return None
+
+
 def check_sequence_integrity(sequence_folder):
     """Run the integrity checks for one shot or matte sequence.
 
-    Per-file checks dispatch on the sequence extension: EXR files get a
-    structural check (header plus line offset table), TIFF files a
-    structural check plus deflate decompression with Adler-32, PNG files
-    a per-chunk CRC walk. EXR sequences additionally get the statistical
-    size check — EXR pixel data is not decompressed, which would be too
-    slow for large deliveries. A zero-byte file fails for any format.
+    The frame numbering must be consecutive: a gap in the middle (a
+    missing frame) fails the sequence for any format; the continuity
+    check runs first, at the very beginning, before every other check
+    (user instruction of 2026-12-08). Per-file checks dispatch on the sequence
+    extension: EXR files get a structural check (header plus line offset
+    table), TIFF files a structural check plus deflate decompression
+    with Adler-32, PNG files a per-chunk CRC walk. EXR sequences
+    additionally get the statistical size check — EXR pixel data is not
+    decompressed, which would be too slow for large deliveries. A
+    zero-byte file fails for any format.
 
     Args:
         sequence_folder: the sequence to check.
 
     Returns:
         None when every file passes, otherwise a Russian reason string
-        naming the first offending file.
+        naming the first problem found.
     """
+    # Continuity runs first, at the very beginning: a sequence with a
+    # gap in the middle is invalid for any format, whatever its files
+    # contain (user instruction of 2026-12-08).
+    continuity_reason = check_frame_continuity(sequence_folder)
+    if continuity_reason is not None:
+        return continuity_reason
     files = sequence_folder.frame_files
     if not files:
         return None  # name-only folders are handled by the frame-count rule

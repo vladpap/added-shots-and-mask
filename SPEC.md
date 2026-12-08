@@ -199,24 +199,36 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    first-frame header counts as corruption: the shot is skipped and
    reported the same way (not fatal, user decision of 2026-12-07).
 8. Integrity check of every shot that passed the resolution gate, before
-   import (user decision of 2026-12-07): each EXR file gets a structural
-   check (header attribute walk plus the line offset table — every offset
-   and the last scanline record must fit inside the file) and the sequence
+   import (user decision of 2026-12-07). The frame-continuity check runs
+   first, at the very beginning of the integrity check (user instruction
+   of 2026-12-08): the sequence's numbering must be consecutive — a gap
+   in the middle (a missing frame between the first and the last) fails
+   it for any format; absence at the start or the end is not a gap. A
+   shot failing continuity is skipped together with all of its mattes,
+   none of them imported; a matte failing continuity is skipped alone
+   (user instruction of 2026-12-08). Everything lands in the report
+   either way and the run continues. The same continuity rule applies to
+   every matte (step 10). Each EXR file then gets a structural check
+   (header attribute walk plus the line offset table — every offset and
+   the last scanline record must fit inside the file), and the sequence
    gets a statistical size check (each file's size must stay within
-   `EXR_SIZE_DEVIATION_LIMIT_PERCENT` = 25% of the sequence's median file
-   size; the measured legitimate spread on real deliveries is <= 6.1%).
-   EXR pixel data is deliberately not decompressed — too slow for large
-   deliveries; a same-size bit flip therefore goes undetected (accepted
-   trade-off). A zero-byte file fails for any format. A corrupted shot is
-   not imported together with all of its mattes; everything goes into the
-   report and the run continues.
+   `EXR_SIZE_DEVIATION_LIMIT_PERCENT` = 25% of the sequence's median
+   file size; the measured legitimate spread on real deliveries is
+   <= 6.1%). EXR pixel data is deliberately not decompressed — too slow
+   for large deliveries; a same-size bit flip therefore goes undetected
+   (accepted trade-off). A zero-byte file fails for any format. A
+   corrupted shot is not imported together with all of its mattes;
+   everything goes into the report and the run continues.
 9. For each shot: compute the frame range from its files; import one clipInfo
    entry via `ImportMedia`.
 10. For each matched matte folder of the shot: first compare frame counts —
     a difference from the shot's skips the matte (recorded for the report).
-    Then run the integrity checks (TIFF: structural plus deflate
-    decompression with Adler-32; PNG: per-chunk CRC-32 walk); a corrupted
-    matte is skipped and recorded. Otherwise parse the first frame's
+    Then run the integrity checks: frame-number continuity first (step
+    8), then the per-format checks (TIFF: structural plus deflate
+    decompression with Adler-32; PNG: per-chunk CRC-32 walk). A matte
+    failing any of them is skipped alone — the shot and its other mattes
+    are unaffected — with everything recorded in the report (user
+    instruction of 2026-12-08). Otherwise parse the first frame's
     resolution; a difference from the shot's resolution also skips the
     matte (recorded for the report with both resolutions). Otherwise
     collect the sorted frame paths, attach them with
