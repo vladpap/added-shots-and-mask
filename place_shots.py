@@ -35,8 +35,8 @@ appended after a successful run and after a gate stop, but not after an
 unexpected crash.
 
 Run from Workspace > Scripts > Utility after restarting Resolve; the
-window offers a checkbox per project timeline (the current one is
-marked), the «Добавить треки» button adds an empty top video track on
+window offers a checkbox per project timeline in alphabetical order
+(the current one is marked), the «Добавить треки» button adds an empty top video track on
 every checked timeline (automating the prep step before the run), the
 run button activates once at least one timeline is checked, and the
 status line reports the outcome. The Fusion console is shown at
@@ -550,10 +550,11 @@ def make_label(ui, text: str, color=None, label_id: str = None):
 def build_window() -> None:
     """Build and run the placement window; blocks until the window closes.
 
-    The window lists every project timeline with a checkbox (the current
-    one is marked); the «Добавить треки» button adds an empty top video
-    track on every checked timeline, and the run button activates once
-    at least one timeline is checked. The source is resolved at run
+    The window lists every project timeline with a checkbox in
+    alphabetical order (the current one is marked), and processes the
+    checked timelines in that order; the «Добавить треки» button adds
+    an empty top video track on every checked timeline, and the run
+    button activates once at least one timeline is checked. The source is resolved at run
     time: selected clips, or the current bin's clips. The Fusion console is shown at startup and
     re-checked before the run whenever it is closed (ShowConsole
     toggles, so it is only called while the console is hidden). The
@@ -573,20 +574,30 @@ def build_window() -> None:
     current_timeline = project.GetCurrentTimeline() if project is not None else None
     current_name = current_timeline.GetName() if current_timeline is not None else None
 
-    # One checkbox per project timeline; the object map lets the run
-    # handler resolve the checked indices back to Timeline objects.
+    # One checkbox per project timeline, displayed in alphabetical order;
+    # the object map keeps the same order so the run processes the
+    # checked timelines in the order they are shown (user request of
+    # 2026-12-08).
     timeline_objects = {}
-    timeline_rows = []
+    timeline_entries = []
     if project is not None:
         for index in range(1, project.GetTimelineCount() + 1):
             timeline = project.GetTimelineByIndex(index)
-            timeline_objects[index] = timeline
             display_name = timeline.GetName()
             if display_name == current_name:
                 display_name += "  (текущий)"
-            timeline_rows.append(
-                ui.CheckBox({"ID": f"TimelineCheck_{index}", "Text": display_name})
+            timeline_entries.append(
+                (
+                    timeline.GetName().lower(),
+                    index,
+                    timeline,
+                    ui.CheckBox({"ID": f"TimelineCheck_{index}", "Text": display_name}),
+                )
             )
+        timeline_entries.sort(key=lambda entry: entry[0])
+    timeline_rows = [entry[3] for entry in timeline_entries]
+    for _sort_key, index, timeline, _checkbox in timeline_entries:
+        timeline_objects[index] = timeline
 
     win = disp.AddWindow({
         "ID": "Main_window",
