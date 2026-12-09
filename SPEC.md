@@ -231,9 +231,11 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
     instruction of 2026-12-08). Otherwise parse the first frame's
     resolution; a difference from the shot's resolution also skips the
     matte (recorded for the report with both resolutions). Otherwise
-    collect the sorted frame paths, attach them with
-    `AddClipMattesToMediaPool`, and verify with `GetClipMatteList`. Only
-    the first frame of each sequence is parsed (user decision of 2026-12-07).
+    collect the sorted frame paths and attach the whole sequence with
+    `AddClipMattesToMediaPool` (a first-frame-only attach stores a
+    single-frame matte; verified 2026-12-09), and verify with
+    `GetClipMatteList`. Only the first frame of each sequence is parsed
+    (user decision of 2026-12-07).
 11. Stream the per-shot results to the terminal as each shot completes, so
     the run shows live progress (user decision of 2026-12-07): the
     borderless table header prints before the first imported shot; each

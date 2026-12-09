@@ -1174,15 +1174,17 @@ def attach_matte(media_storage, shot_item, matte: SequenceFolder) -> None:
     """Attach one matte sequence to a shot clip as a matte.
 
     Uses MediaStorage.AddClipMattesToMediaPool (the API equivalent of the
-    Finder context menu "Add to Media Pool as a Matte"). Passes the first
-    frame only, mirroring that menu, which Resolve sequence-detects from a
-    single file.
+    Finder context menu "Add to Media Pool as a Matte"). Passes every
+    frame of the matte sequence so the matte arrives as a full sequence:
+    verified live on 2026-12-09 that passing all frame paths makes Resolve
+    store the matte as the range template "name.[first-last].ext", while
+    passing only the first frame stored a single-frame matte.
 
     Raises:
         ImportRunError: when the API refuses.
     """
-    first_frame_path = str(matte.frame_files[0])
-    if not media_storage.AddClipMattesToMediaPool(shot_item, [first_frame_path]):
+    matte_frame_paths = [str(frame_path) for frame_path in matte.frame_files]
+    if not media_storage.AddClipMattesToMediaPool(shot_item, matte_frame_paths):
         raise ImportRunError(
             f"AddClipMattesToMediaPool не сработал для маски "
             f"'{matte.path.name}' на шоте '{shot_item.GetName()}'."
