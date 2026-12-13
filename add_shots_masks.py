@@ -91,6 +91,11 @@ SETTINGS_DIRECTORY = os.path.expanduser(
     "Fusion/Scripts/Utility"
 )
 
+# The sibling script this window hands over to: place_shots.py lives
+# next to this script in the Utility folder (user instruction of
+# 2026-12-13).
+PLACE_SHOTS_SCRIPT_NAME = "place_shots.py"
+
 # The cumulative text report lives in the user's Documents/Scripts
 # folder (user instruction of 2026-12-13 — the folder is created on
 # demand by append_report_entry) and accumulates one entry per
@@ -105,7 +110,7 @@ REPORT_RULE = "=" * 80
 # Script version shown in the status bar credit ("by Vladimir Papin ·
 # vX.Y.Z", user instruction of 2026-12-13). Bump it on every change that
 # should be visible to the users of the window.
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.2.0"
 
 # Status messages longer than this are truncated with an ellipsis in the
 # window and printed in full to the console. The status Label keeps the
@@ -1762,6 +1767,41 @@ def logo_data_uri() -> str:
     return "data:image/png;base64," + LOGO_B64
 
 
+def launch_place_shots() -> bool:
+    """Run place_shots.py in-process after this window's loop ended.
+
+    The handover (user instruction of 2026-12-13): place_shots needs
+    the fusion/bmd/resolve objects Resolve injects into menu scripts,
+    so its source is executed in an isolated globals dict carrying
+    them — a subprocess would have no injected objects and its own
+    guard would refuse. Called only after the caller's RunLoop
+    returned, so the two windows never share one loop (the skill's
+    nested-loop lesson).
+
+    Returns:
+        True when place_shots ran, False when its file is missing.
+    """
+    script_path = os.path.join(SETTINGS_DIRECTORY, PLACE_SHOTS_SCRIPT_NAME)
+    if not os.path.isfile(script_path):
+        print(
+            f"ОШИБКА: {script_path} не найден — расстановка шотов "
+            "не запущена."
+        )
+        return False
+    with open(script_path, encoding="utf-8") as script_file:
+        source = script_file.read()
+    exec(
+        compile(source, script_path, "exec"),
+        {
+            "fusion": fusion,
+            "bmd": bmd,
+            "resolve": resolve,
+            "__name__": "__main__",
+        },
+    )
+    return True
+
+
 def build_window() -> None:
     """Build and run the import window; blocks until the window closes.
 
@@ -1777,7 +1817,12 @@ def build_window() -> None:
     line in sync: the button activates only when the source folder exists
     and the selected bin is empty; the status names the current blocker or
     says the run is ready (green), with a yellow "разные имена" warning
-    when the bin name differs from the folder name. The Refresh button
+    when the bin name differs from the folder name. The «Подставить
+    шоты» button hands the session over to place_shots.py (user
+    instruction of 2026-12-13): it stays hidden until an import
+    succeeds for the current folder and bin, hides again when either
+    changes, and on press closes this window and, after its RunLoop
+    ends, runs place_shots in-process. The Refresh button
     re-reads the state because the scripting API has no change events for
     the selection. Next to it, the "Добавить <имя папки>" button creates
     a bin named after the chosen source folder inside the bin currently
@@ -1830,7 +1875,7 @@ def build_window() -> None:
     win = disp.AddWindow({
         "ID": "Main_window",
         "WindowTitle": "Добавить шоты и маски",
-        "Geometry": [500, 300, 455, 360],
+        "Geometry": [500, 300, 455, 400],
         "MaximumSize": [455, 1000],
     }, [
         ui.VGroup({"Spacing": 12, "Weight": 0}, [
@@ -1916,6 +1961,22 @@ def build_window() -> None:
                 # ui.Button({"ID": "CancelBtn", "Text": "Закрыть", "Weight": 0}),
                 ui.HGap({"Weight": 1}),
             ]),
+            # The handover button on its own row below the action row,
+            # pinned to the right edge (user instruction of
+            # 2026-12-13): closes this window and runs place_shots.py
+            # in-process. Starts hidden; it appears only after a
+            # successful import and hides again when the folder or the
+            # bin changes.
+            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                ui.HGap({"Weight": 1}),
+                ui.Button({
+                    "ID": "PlaceShotsBtn",
+                    "Text": "🔗 ➤ Подставить шоты",
+                    "Enabled": False,
+                    "Visible": False,
+                    "Weight": 0,
+                }),
+            ]),
             ui.VGap({"Weight": 1}),
             ui.Label({"Weight": 0, "FrameStyle": 4}),
             # Status bar: the dynamic message on the left, the author
@@ -1979,6 +2040,16 @@ def build_window() -> None:
     ])
 
     items = win.GetItems()
+    # Set by the «Подставить шоты» button; the handover to place_shots
+    # runs after this window's RunLoop ends (user instruction of
+    # 2026-12-13).
+    place_shots_handoff = False
+    # The handover button's session state: the import flag and the
+    # folder/bin configuration it succeeded for; the button is
+    # visible only while the configuration still matches (user
+    # instruction of 2026-12-13).
+    place_shots_import_done = False
+    place_shots_configuration = None
     confirm_items = confirm_win.GetItems()
     # The full path chosen in the dialog; the LineEdit shows a shortened
     # form, the import uses this value.
@@ -2025,6 +2096,10 @@ def build_window() -> None:
           имена — готов к запуску" (warning), enabled;
         - bin empty and names match: "Готов к запуску" (success), enabled.
 
+        The «Подставить шоты» button is visible only after a successful
+        import whose folder and bin configuration still matches; any
+        change hides it (user instruction of 2026-12-13).
+
         The "Добавить бин" button is synced here too: it activates as
         soon as a folder is chosen (independent of the bin state), and
         its label shows the chosen folder's name so the user sees what
@@ -2044,6 +2119,17 @@ def build_window() -> None:
         bin_name, bin_is_empty = read_target_bin_state(resolve)
         items["DestinationBin"].Text = bin_name if bin_name else "бин не выбран"
         source_path = current_source_path()
+        # The handover button is visible only after a successful
+        # import in this session and only while the import folder and
+        # the bin still match the configuration the import succeeded
+        # for (user instruction of 2026-12-13): any change — folder,
+        # bin, or a newly created bin — hides it again.
+        handover_available = (
+            place_shots_import_done
+            and place_shots_configuration == (source_path, bin_name)
+        )
+        items["PlaceShotsBtn"].Visible = handover_available
+        items["PlaceShotsBtn"].Enabled = handover_available
         # The add-bin button depends only on the folder choice: label it
         # with the folder name and activate it. A Label/Button keeps the
         # width of its previous text, so recalc after the label change.
@@ -2253,6 +2339,18 @@ def build_window() -> None:
             fusion.ShowConsole()
         disp.ExitLoop()
 
+    def on_place_shots_clicked(ev) -> None:
+        """Close this window and hand the session over to place_shots.
+
+        The flag is set here and the loop exits through the same close
+        path as the title bar; build_window launches place_shots only
+        after its RunLoop returned, so the two windows never share a
+        loop (user instruction of 2026-12-13).
+        """
+        nonlocal place_shots_handoff
+        place_shots_handoff = True
+        on_close(ev)
+
     def on_refresh_clicked(ev) -> None:
         """Re-read the window state; the bin may have changed in Resolve."""
         update_window_state()
@@ -2318,7 +2416,13 @@ def build_window() -> None:
             print("Выбор папки отменён")
 
     def on_run_clicked(ev) -> None:
-        """Run the import for the chosen folder and report the outcome."""
+        """Run the import for the chosen folder and report the outcome.
+
+        A successful run also unlocks the handover button for the
+        folder/bin configuration it succeeded for (user instruction of
+        2026-12-13).
+        """
+        nonlocal place_shots_import_done, place_shots_configuration
         # Dialog mode keeps the full path in selected_folder while the
         # LineEdit shows the shortened form; manual-entry mode uses the text.
         source_text = selected_folder or items["SourceDir"].Text
@@ -2339,6 +2443,13 @@ def build_window() -> None:
         set_buttons_during_run(True)
         try:
             summary = run_import(resolve, source_folder, check_integrity)
+            # The handover button appears only after a successful
+            # import: remember the configuration it succeeded for.
+            place_shots_import_done = True
+            place_shots_configuration = (
+                current_source_path(),
+                read_target_bin_state(resolve)[0],
+            )
             set_status(f"Готово. {summary}", StatusColor.SUCCESS)
         except ImportRunError as error:
             set_status(f"Ошибка. {error}", StatusColor.ERROR)
@@ -2357,6 +2468,7 @@ def build_window() -> None:
     # win.On.CancelBtn.Clicked = on_close
     win.On.RefreshBtn.Clicked = on_refresh_clicked
     win.On.AddBinBtn.Clicked = on_add_bin_clicked
+    win.On.PlaceShotsBtn.Clicked = on_place_shots_clicked
     win.On.SourceDir.TextChanged = on_source_dir_changed
     # The confirmation window: its buttons create or cancel the pending
     # bin; its title-bar Close counts as cancel — it must never reach
@@ -2395,6 +2507,11 @@ def build_window() -> None:
         pass
     win.Hide()
     print("Окно закрыто; работа скрипта завершена.")
+    # The handover to place_shots runs only now, with the caller's
+    # RunLoop finished: the two windows never share one loop (the
+    # skill's nested-loop lesson, user instruction of 2026-12-13).
+    if place_shots_handoff:
+        launch_place_shots()
 
 
 # Resolve injects `fusion`, `bmd`, and `resolve` into menu scripts; the
