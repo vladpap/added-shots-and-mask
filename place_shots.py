@@ -29,7 +29,7 @@ mediaPoolItem, trackIndex and recordFrame places a whole clip on the
 given video track at the given start frame; CreateEmptyTimeline and
 DeleteTimelines clean up. The Resolve console does not render ANSI
 colors, so output is plain text. The run is captured for the cumulative
-text report place_shots_reports.txt next to the script (the
+text report place_shots_reports.txt in ~/Documents/Scripts (the
 import_reports.txt pattern of add_shots_masks.py); the entry is
 appended after a successful run and after a gate stop, but not after an
 unexpected crash.
@@ -58,16 +58,14 @@ VERSION_SUFFIX_PATTERN = re.compile(r"_v\d+$")
 # ".[1001-1056].exr" tail: dot, bracketed counters, dot, extension, end.
 RANGE_AND_EXTENSION_PATTERN = re.compile(r"\.\[[^\]]*\]\.[^.]*$")
 
-# The cumulative text report lives next to the script, in the same
-# folder that holds the settings of the sibling scripts. Each entry is
-# headed by a rule line, the header (project · timelines · timestamp),
-# and another rule line.
+# The cumulative text report lives in the user's Documents/Scripts
+# folder (user instruction of 2026-12-13, same move as
+# add_shots_masks.py — the folder is created on demand by
+# append_report_entry). Each entry is headed by a rule line, the header
+# (project · timelines · timestamp), and another rule line.
 REPORT_FILE_NAME = "place_shots_reports.txt"
+REPORT_DIRECTORY = os.path.expanduser("~/Documents/Scripts")
 REPORT_RULE = "=" * 80
-SETTINGS_DIRECTORY = os.path.expanduser(
-    "~/Library/Application Support/Blackmagic Design/DaVinci Resolve/"
-    "Fusion/Scripts/Utility"
-)
 
 
 class PlaceShotsRunError(Exception):
@@ -95,10 +93,13 @@ class StatusColor(Enum):
 def report_file_path() -> str:
     """Return the full path of the cumulative text report file.
 
+    The report lives in the user's Documents/Scripts folder; the folder
+    is created on demand by append_report_entry.
+
     Returns:
-        Absolute path of the report file next to the scripts.
+        Absolute path of the report file.
     """
-    return os.path.join(SETTINGS_DIRECTORY, REPORT_FILE_NAME)
+    return os.path.join(REPORT_DIRECTORY, REPORT_FILE_NAME)
 
 
 class OutputTee:
@@ -174,9 +175,9 @@ def format_report_entry(
 def append_report_entry(entry: str) -> None:
     """Append one entry to the cumulative text report file.
 
-    The file is created when missing; a failure is reported on the
-    console and never raised — losing the report log must not break a
-    run that already finished.
+    The Documents/Scripts folder and the file are created when missing;
+    a failure is reported on the console and never raised — losing the
+    report log must not break a run that already finished.
 
     Args:
         entry: the formatted entry text.
@@ -185,6 +186,7 @@ def append_report_entry(entry: str) -> None:
         None.
     """
     try:
+        os.makedirs(REPORT_DIRECTORY, exist_ok=True)
         with open(report_file_path(), "a", encoding="utf-8") as report_file:
             report_file.write(entry)
     except OSError as error:

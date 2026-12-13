@@ -17,10 +17,19 @@ empty** media pool bin with:
 - one matte clip per matte folder (TIFF or PNG sequence), attached to the
   shot clip as a matte.
 
-The script never creates, renames, or deletes bins or clips. It only adds
-mattes' clips into a bin the user prepared by hand.
+The import only adds: it never renames, overwrites, or deletes bins or
+clips, and it fills a bin the user prepared by hand. The one exception
+(user instruction of 2026-12-13): the window script's "Добавить <имя
+папки>" button creates an empty target bin named after the source folder
+inside the bin currently selected in Resolve, behind a confirmation
+window, and selects it — the import itself still only adds.
 
-The script is an **external Python process** (project venv) talking to an
+Two scripts share these rules: the external process
+`add_shots_and_masks.py` and the in-Resolve window script
+`add_shots_masks.py` (Workspace > Scripts). Window-specific behaviour is
+marked below.
+
+The external script is an **external Python process** (project venv) talking to an
 already running DaVinci Resolve 20 with the target project open. It works on
 the current project.
 
@@ -86,14 +95,19 @@ Example: `/Volumes/home01d/Work/FinalCredits/che3/20261203/20261203_1`.
 
 ## 4. Target bin rules [verified against user screenshot and user instruction]
 
-- The script does **not** create a bin. It works on the bin currently selected
-  in the media pool (`MediaPool.GetCurrentFolder()`, README line 232).
+- The import does **not** create a bin; it works on the bin currently
+  selected in the media pool (`MediaPool.GetCurrentFolder()`, README line
+  232). The window script's "Добавить <имя папки>" button is the separate,
+  explicit, confirmation-gated bin creation described in section 1.
 - **Desirable check (warning only):** the bin name equals the source folder
   base name (e.g. `20261203_1`). On mismatch the script prints a warning and
   continues.
-- **Critical check (hard stop):** the bin must be empty
-  (`Folder.GetClipList()` returns no items). If it is not empty, the script
-  aborts before importing anything.
+- **Critical check (hard stop):** the bin must be **absolutely empty**
+  (user instruction of 2026-12-13): no clips (`Folder.GetClipList()`), no
+  sub-bins (`Folder.GetSubFolderList()`), and no timeline mattes
+  (`MediaPool.GetTimelineMatteList()` when the build provides it). A bin
+  holding any of them — including only nested bins — aborts the run before
+  importing anything.
 - **Hard rule:** a matte folder is imported only if its frame count and its
   resolution both equal the shot's. A matte folder that differs in either is
   never imported; the run skips it and continues with the next matte/shot.
@@ -129,6 +143,11 @@ Example: `/Volumes/home01d/Work/FinalCredits/che3/20261203/20261203_1`.
   the given clip; the API equivalent of the Finder context menu *Add to
   Media Pool as a Matte*. Reached via `resolve.GetMediaStorage()`.
 - `MediaPool.GetClipMatteList(MediaPoolItem)` (line 240) — verification.
+- `MediaPool.AddSubFolder(folder, name)`, `MediaPool.SetCurrentFolder(folder)`,
+  `Folder.GetSubFolderList()`, and `MediaPool.GetTimelineMatteList(folder)` —
+  used by the window script's add-bin button (create and select the target
+  bin) and by the absolutely-empty check (section 4). Listed in the Resolve
+  scripting API reference (checked 2026-12-13); not yet live-probed.
 - `Project:GetSetting(key)` and `Timeline:GetSetting(key)` (README section
   "Looking up Project and Clip properties"; a call without arguments returns
   a snapshot of all queryable keys). Keys used by the script:
@@ -218,7 +237,13 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    for large deliveries; a same-size bit flip therefore goes undetected
    (accepted trade-off). A zero-byte file fails for any format. A
    corrupted shot is not imported together with all of its mattes;
-   everything goes into the report and the run continues.
+   everything goes into the report and the run continues. The window
+   script adds a "Проверка целостности файлов" checkbox, on by default
+   (user instruction of 2026-12-13): with it off, the per-file integrity
+   checks are skipped for shots and mattes alike — a plain import — while
+   the resolution gate and the matte matching stay on. The run output
+   carries a rule-delimited warning right after the setup block, and the
+   report's summary line records "проверка целостности: отключена".
 9. For each shot: compute the frame range from its files; import one clipInfo
    entry via `ImportMedia`.
 10. For each matched matte folder of the shot: first compare frame counts —
@@ -273,7 +298,14 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
     block replaces the stored one, so style changes also reach older
     sections. A missing section marker rebuilds the file with a warning;
     a write failure is a warning only. Fatal exits bypass the report by
-    design: it records completed runs.
+    design: it records completed runs. The window script
+    (`add_shots_masks.py`) has no HTML report: it appends one plain-text
+    entry per successful run to the cumulative report in
+    `~/Documents/Scripts/import_reports.txt` (user instruction of
+    2026-12-13 — moved out of the scripts folder; the folder is created on
+    demand). Each entry is headed by a rule line, the header (bin · project
+    · timestamp), and another rule line, followed by the run's captured
+    console output; a write failure is a console warning only.
 
 Safety invariant: the script only adds. It never deletes, renames, or
 overwrites existing media pool items. A non-empty bin is an error, not a
@@ -325,6 +357,13 @@ Still open:
 - After the run, the bin matches the reference structure: clip labels, matte
   nesting, frame ranges, alphabetical order.
 - Running on a non-empty bin aborts with a clear message and imports nothing.
+- A bin holding clips, nested bins, or timeline mattes is not absolutely
+  empty: the run aborts with a clear message and imports nothing (section 4).
+- With the window's integrity checkbox off, the run imports without the
+  per-file integrity checks, and both the run output and the report record
+  that the check was disabled.
+- The cumulative text report lives in `~/Documents/Scripts/
+  import_reports.txt`; the folder is created on demand.
 - A matte folder whose frame count differs from its shot's is not imported,
   the run continues, and the final report lists it with both counts.
 - A matte folder whose resolution differs from its shot's is not imported,
@@ -360,5 +399,8 @@ Still open:
 
 ## 9. Out of scope
 
-Bin creation, timeline assembly, rendering, color, proxies, and any
-destructive cleanup or resume of a partially filled bin.
+Timeline assembly, rendering, color, proxies, and any destructive cleanup
+or resume of a partially filled bin. Bin creation is out of scope for the
+import itself; the sole bin creation is the window script's explicit,
+confirmation-gated add-bin button (section 1, user instruction of
+2026-12-13).

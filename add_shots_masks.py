@@ -7,10 +7,16 @@ Differences from the external version: the `resolve` API object is
 injected (no connection code), console output is plain text (the Resolve
 console does not render ANSI colors), the HTML report is replaced by a
 cumulative plain-text report (import_reports.txt, one entry per
-successful run, next to the script), and a small window follows the
+successful run, in ~/Documents/Scripts), and a small window follows the
 to_clip_name.py pattern — a native folder picker (fusion.RequestDir) and
 a colored status line. The last chosen source folder is remembered in
-add_shots_masks_source.conf next to the scripts.
+add_shots_masks_source.conf next to the scripts. The bin row carries a
+"Добавить <имя папки>" button (user instruction of 2026-12-13) that
+creates a bin named after the chosen source folder inside the bin
+currently selected in Resolve — after a confirmation window — and
+selects it, so the import target can be prepared without leaving the
+window. This extends the SPEC.md rule "the script does not create a
+bin", which predates the button.
 
 Environment facts verified by probe on 2026-12-08: embedded Python 3.12,
 `resolve`/`fusion`/`bmd` globals present, full media pool API available,
@@ -85,13 +91,182 @@ SETTINGS_DIRECTORY = os.path.expanduser(
     "Fusion/Scripts/Utility"
 )
 
-# The cumulative text report lives next to the script, in the same folder
-# that holds the settings, and accumulates one entry per successful run.
-# Each entry is headed by a rule line, the header (bin · project ·
-# timestamp), and another rule line; the rules both mark the start of an
-# entry and separate consecutive entries in the long file.
+# The cumulative text report lives in the user's Documents/Scripts
+# folder (user instruction of 2026-12-13 — the folder is created on
+# demand by append_report_entry) and accumulates one entry per
+# successful run. Each entry is headed by a rule line, the header
+# (bin · project · timestamp), and another rule line; the rules both
+# mark the start of an entry and separate consecutive entries in the
+# long file.
 REPORT_FILE_NAME = "import_reports.txt"
+REPORT_DIRECTORY = os.path.expanduser("~/Documents/Scripts")
 REPORT_RULE = "=" * 80
+
+# Script version shown in the status bar credit ("by Vladimir Papin ·
+# vX.Y.Z", user instruction of 2026-12-13). Bump it on every change that
+# should be visible to the users of the window.
+SCRIPT_VERSION = "1.1.0"
+
+# Status messages longer than this are truncated with an ellipsis in the
+# window and printed in full to the console. The status Label keeps the
+# width measured for its text (UIREFERENCE quirk of 2026-12-12), and a
+# RecalcLayout propagates that width to the window, so one long message
+# — the full folder path after Browse — once widened the window for good
+# (user report of 2026-12-13). The budget keeps the longest status plus
+# the author credit inside the 455-px window width.
+MAX_STATUS_CHARS = 34
+
+
+# The logo PNG as raw base64. assets/logo.b64 in the project is the
+# source of truth; the data is embedded because menu-run scripts have no
+# __file__ to locate side-car assets with (verified 2026-12-12: NameError
+# in Resolve).
+LOGO_B64 = (
+    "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"
+    "G8y1/8Ivyfv/xXSjW0/Pi33nrNLT+txV7pWJ372f9t8b4Px3Lz/z35+Pty03ueLDd/zpO1vz8pfd6Ttc9+op+98W+l89d/Lr0uN/xfuOf/lo+9"
+    "79fWXuX/1/5vufE9m99b/j+5zl8VN/GrooJ/Wt69yu+rn3/Sv334e3Hyx5/vOUd/v+/nD+cUX/7TFu/76bPrCbe/fzh3w/WWP+Pezwvhs7//VP"
+    "r7TyGs/X7P/9/73vDh96X+Lq/ln3+6fVbv3r/U999WUO9J+MQgP/y+9rP8/d6/ye+9B/52z+dv9bcNn7/T3+65v9tHannnXpZLdTXLO1e0vPM7"
+    "Pf3b7Xs/e892r73S+R9eg37eT6vX5d37f9Jzbl+XpdeP79v4f6XXsPG9pc8t/9+m79vinCf6/bN/97s7NwqLBsQ+UZMMUi7iaC9UmOX0Jz//jx"
+    "QeAAAAAilZKo1R+ZOf/wdKDgAAAIGULMMqJ/3qv/43Sg4AAACBlCxfVTnpT/8LAgkAAACBlC47d7HJAG05AAAAAIEECtkjAAAABFLqDCgCAAAA"
+    "BBJ8ys5L/zNAGwAAAIEEayx/8UcUAgAAAAIJAAAAAIEEAAAAgEACAAAAQCABAAAAIJCgKXpf/hkKAQAAAIGUNItdT/i1v/QXKTUAAAAEUtLcUA"
+    "QAAAAIJKjJF79FBgkAAACBlDY7Z5B6X355ewAAAAACKVV+rHISWSQAAAAEUsrMqpzEQG0AAAAEUsrMq5xEBgkAAMCeLyiCduj1evPlcilT/fd2"
+    "Oe/Xf+dvhp/9579//Mvxv8x6FtxXv/8H496v/6wfeuVCXXu9/Xn54f/+9H//j8kf/et/9Pqhz937e39w3vvZl4PPPqv3+eetXn85f3P8f//7v/"
+    "hQH1/+1X/24osv//zo9j2bPuf252VY//uv/vh/ThfzFxc51+s/fPr7L/7sb/y5kRTIUot6eXv0Pvws/yy10PQt4Xf//T/ef+hzR3/hbw9+5+u/"
+    "dn73mR/P+/ja+/Afq//78Y//383f/bf/9LiJ+7r6W//gKtxvVJsMN+z/m3+138h3//Zfv9rue3ulS+iF33v7h8//0/tfLnK2x9e/9zeuysbSWz"
+    "OS3nLt9+L4w//1i8k/+ec/v9fP/J3nvzUoXs6JggAPUAiky2U1TjMvt35b5Va856rC5w7XPuOg4vW945lYXlcpuC0+d1jhY68avK/G76ntMi0Y"
+    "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"
+)
 
 
 class ImageHeaderError(Exception):
@@ -166,13 +341,13 @@ def save_last_source_folder(directory: str) -> None:
 def report_file_path() -> str:
     """Return the full path of the cumulative text report file.
 
-    The report lives next to the script, in the same folder that holds
-    the settings file.
+    The report lives in the user's Documents/Scripts folder; the folder
+    is created on demand by append_report_entry.
 
     Returns:
         Absolute path of the report file.
     """
-    return os.path.join(SETTINGS_DIRECTORY, REPORT_FILE_NAME)
+    return os.path.join(REPORT_DIRECTORY, REPORT_FILE_NAME)
 
 
 class OutputTee:
@@ -246,9 +421,9 @@ def format_report_entry(bin_name: str, project_name: str, console_text: str) -> 
 def append_report_entry(entry: str) -> None:
     """Append one entry to the cumulative text report file.
 
-    The file is created when missing; a failure is reported on the
-    console and never raised — losing the report log must not break a
-    run that already finished importing.
+    The Documents/Scripts folder and the file are created when missing;
+    a failure is reported on the console and never raised — losing the
+    report log must not break a run that already finished importing.
 
     Args:
         entry: the formatted entry text.
@@ -257,6 +432,7 @@ def append_report_entry(entry: str) -> None:
         None.
     """
     try:
+        os.makedirs(REPORT_DIRECTORY, exist_ok=True)
         with open(report_file_path(), "a", encoding="utf-8") as report_file:
             report_file.write(entry)
     except OSError as error:
@@ -1106,14 +1282,43 @@ def format_shot_table_row(cells, widths: list) -> str:
     return SHOT_TABLE_COLUMN_GAP.join(parts).rstrip()
 
 
-def check_target_bin(current_bin, source_folder: Path) -> None:
+def media_pool_bin_is_empty(media_pool, current_bin) -> bool:
+    """Return True when the bin holds nothing at all.
+
+    The hard stop counts three kinds of contents (user instruction of
+    2026-12-13: the bin must be absolutely empty): clips directly in the
+    bin, sub-bins nested inside it, and timeline mattes attached at the
+    bin level. A bin holding any of them is not empty. The timeline
+    matte lookup is optional: builds without GetTimelineMatteList are
+    checked for clips and sub-bins only.
+
+    Args:
+        media_pool: the project's media pool object.
+        current_bin: the Folder to check.
+
+    Returns:
+        True when the bin has no clips, no sub-bins, and no timeline
+        mattes (the last check only when the API exists).
+    """
+    if current_bin.GetClipList():
+        return False
+    if current_bin.GetSubFolderList():
+        return False
+    get_timeline_mattes = getattr(media_pool, "GetTimelineMatteList", None)
+    if callable(get_timeline_mattes) and get_timeline_mattes(current_bin):
+        return False
+    return True
+
+
+def check_target_bin(media_pool, current_bin, source_folder: Path) -> None:
     """Validate the currently selected bin against the spec rules.
 
     A bin name that differs from the source folder name is a warning only.
-    A non-empty bin is a hard stop: nothing is imported.
+    A bin that is not absolutely empty is a hard stop: nothing is
+    imported.
 
     Raises:
-        ImportRunError: when the bin is missing or non-empty.
+        ImportRunError: when the bin is missing or not absolutely empty.
     """
     if current_bin is None:
         raise ImportRunError("В media pool не выбран бин; выберите целевой бин.")
@@ -1123,10 +1328,10 @@ def check_target_bin(current_bin, source_folder: Path) -> None:
             f"ПРЕДУПРЕЖДЕНИЕ: имя бина '{bin_name}' не совпадает с именем "
             f"папки-источника '{source_folder.name}'."
         )
-    if current_bin.GetClipList():
+    if not media_pool_bin_is_empty(media_pool, current_bin):
         raise ImportRunError(
-            f"Бин '{bin_name}' не пуст; скрипт требует пустой бин и "
-            "прерывается до импорта."
+            f"Бин '{bin_name}' не абсолютно пуст: в нём есть клипы, вложенные "
+            "бины или таймлайн-маски; скрипт прерывается до импорта."
         )
 
 
@@ -1191,7 +1396,7 @@ def attach_matte(media_storage, shot_item, matte: SequenceFolder) -> None:
         )
 
 
-def run_import(resolve, source_folder: Path) -> str:
+def run_import(resolve, source_folder: Path, check_integrity: bool = True) -> str:
     """Run the full shot and matte import; return a status summary string.
 
     Ports the external script's main flow: bin checks, reference settings,
@@ -1199,12 +1404,18 @@ def run_import(resolve, source_folder: Path) -> str:
     streamed results, and the final report. Skipped shots and mattes are
     reported but do not abort the run; fatal conditions raise. After a
     successful run, the run's captured console output is appended to the
-    cumulative text report next to the script (import_reports.txt); a
-    fatal run appends nothing.
+    cumulative text report in ~/Documents/Scripts (import_reports.txt);
+    a fatal run appends nothing.
 
     Args:
         resolve: the Resolve application object (the injected global).
         source_folder: the source folder to import from.
+        check_integrity: False skips the per-file integrity checks
+            (EXR structure, TIFF decompression, PNG CRC, EXR size
+            outliers, frame continuity) for shots and mattes alike —
+            the window's "Проверка целостности файлов" checkbox, off
+            means a plain import (user instruction of 2026-12-13). The
+            resolution gates and the matte matching stay on either way.
 
     Returns:
         A short Russian summary for the window status line.
@@ -1225,7 +1436,7 @@ def run_import(resolve, source_folder: Path) -> str:
     if media_pool is None:
         raise ImportRunError("У проекта нет media pool.")
     current_bin = media_pool.GetCurrentFolder()
-    check_target_bin(current_bin, source_folder)
+    check_target_bin(media_pool, current_bin, source_folder)
     media_storage = resolve.GetMediaStorage()
     ensure_matte_api_available(media_storage)
 
@@ -1239,7 +1450,7 @@ def run_import(resolve, source_folder: Path) -> str:
     sys.stdout = collector
     try:
         summary = _run_import_body(
-            project, media_pool, media_storage, source_folder
+            project, media_pool, media_storage, source_folder, check_integrity
         )
     finally:
         sys.stdout = collector.original_stream
@@ -1249,19 +1460,27 @@ def run_import(resolve, source_folder: Path) -> str:
     return summary
 
 
-def _run_import_body(project, media_pool, media_storage, source_folder: Path) -> str:
+def _run_import_body(
+    project, media_pool, media_storage, source_folder: Path,
+    check_integrity: bool = True,
+) -> str:
     """Run the scan, gates, import, and report of one import.
 
     The console-facing part of run_import, separated so the caller can
     wrap it in the output tee. Prints the reference settings line, the
     streamed per-shot results, and the final report; returns the summary
-    string. Fatal conditions raise ImportRunError.
+    string. Fatal conditions raise ImportRunError. With check_integrity
+    off, the per-file integrity checks are skipped for shots and mattes
+    (a warning line records it for the report); the resolution gates and
+    the matte matching stay on.
 
     Args:
         project: the current Resolve project object.
         media_pool: the project's media pool.
         media_storage: the application's media storage (matte API).
         source_folder: the source folder to import from.
+        check_integrity: False skips check_sequence_integrity for every
+            shot and matte.
 
     Returns:
         The short Russian summary string for the status line.
@@ -1275,6 +1494,17 @@ def _run_import_body(project, media_pool, media_storage, source_folder: Path) ->
         f"{reference.frame_rate:g} fps ({reference.source_description})."
     )
     warn_on_frame_rate_mismatch(project)
+    if not check_integrity:
+        # The note stands out in the cumulative report the way the entry
+        # header does: delimited by the same rule lines, right after the
+        # setup block (entry header + Эталон line). User instruction of
+        # 2026-12-13.
+        print(REPORT_RULE)
+        print(
+            "ПРЕДУПРЕЖДЕНИЕ: проверка целостности файлов отключена — "
+            "импорт без проверок EXR/TIFF/PNG."
+        )
+        print(REPORT_RULE)
 
     shots, mattes, unexpected_media = scan_source_tree(source_folder)
     skipped_mattes = []
@@ -1309,7 +1539,9 @@ def _run_import_body(project, media_pool, media_storage, source_folder: Path) ->
             print(f"  {shot.path.name}: {reason}")
             skipped_shots.append((shot, reason, shot_mattes))
             continue
-        corruption_reason = check_sequence_integrity(shot)
+        corruption_reason = (
+            check_sequence_integrity(shot) if check_integrity else None
+        )
         if corruption_reason is not None:
             reason = f"повреждение файла: {corruption_reason}"
             print(f"  {shot.path.name}: {reason}")
@@ -1329,7 +1561,9 @@ def _run_import_body(project, media_pool, media_storage, source_folder: Path) ->
                     )
                 )
                 continue
-            corruption_reason = check_sequence_integrity(matte)
+            corruption_reason = (
+                check_sequence_integrity(matte) if check_integrity else None
+            )
             if corruption_reason is not None:
                 skipped_mattes.append(
                     (shot, matte, f"повреждение файла: {corruption_reason}")
@@ -1380,6 +1614,11 @@ def _run_import_body(project, media_pool, media_storage, source_folder: Path) ->
     if skipped_shots:
         summary_parts.append(f"пропущено шотов: {len(skipped_shots)}")
     summary_parts.append(f"найдено папок масок: {len(mattes)}")
+    if not check_integrity:
+        # The report must record that the integrity checks were off
+        # (user instruction of 2026-12-13); the warning near the top of
+        # the run output says it too, this line makes it unmissable.
+        summary_parts.append("проверка целостности: отключена")
     print("\nОтчёт: " + ", ".join(summary_parts) + ".")
     if skipped_shots:
         print("Пропущенные шоты:")
@@ -1433,23 +1672,7 @@ def short_path_display(full_path: str) -> str:
     return full_path
 
 
-def make_label(ui, text: str, color=None, label_id: str = None):
-    """Build a window Label, optionally wrapped in a status color.
 
-    Args:
-        ui: the fusion.UIManager object.
-        text: the label text (HTML when color is given).
-        color: a StatusColor member, or None for plain text.
-        label_id: element ID to bind events to, or None.
-
-    Returns:
-        The constructed Label element.
-    """
-    label_text = color.wrap(text) if color is not None else text
-    properties = {"Text": label_text}
-    if label_id is not None:
-        properties["ID"] = label_id
-    return ui.Label(properties)
 
 
 def read_target_bin_state(resolve):
@@ -1458,7 +1681,8 @@ def read_target_bin_state(resolve):
     Reads the live selection through the media pool, so the window shows
     where graphics would be imported and can gate the Run button. The
     name is "" when no project, media pool, or bin is available; emptiness
-    is True only when the bin exists and holds no clips.
+    is True only when the bin exists and is absolutely empty — no clips,
+    no sub-bins, no timeline mattes (media_pool_bin_is_empty).
 
     Args:
         resolve: the Resolve application object.
@@ -1475,16 +1699,78 @@ def read_target_bin_state(resolve):
     current_bin = media_pool.GetCurrentFolder()
     if current_bin is None:
         return "", True
-    return current_bin.GetName(), not current_bin.GetClipList()
+    return current_bin.GetName(), media_pool_bin_is_empty(media_pool, current_bin)
+
+
+def create_target_bin(media_pool, parent_bin, bin_name: str):
+    """Create a bin named bin_name inside parent_bin and select it.
+
+    The action behind the window's "Добавить <имя папки>" button: the
+    import spec works on the bin currently selected in Resolve, so
+    creating the target bin and selecting it in one step saves the
+    manual round trip. Checks the build's API surface first
+    (AddSubFolder, SetCurrentFolder), refuses a duplicate name inside
+    the same parent, then creates the subfolder and makes it the media
+    pool's current folder.
+
+    Args:
+        media_pool: the project's media pool object.
+        parent_bin: the Folder the new bin is created inside.
+        bin_name: name for the new bin.
+
+    Returns:
+        (new_bin, auto_selected): the created Folder, and whether it
+        became the current folder (False only when SetCurrentFolder
+        reports failure — the bin exists either way).
+
+    Raises:
+        ImportRunError: when the API is missing, the parent already
+            holds a bin with this name, or AddSubFolder refuses.
+    """
+    for method_name in ("AddSubFolder", "SetCurrentFolder"):
+        if not callable(getattr(media_pool, method_name, None)):
+            raise ImportRunError(
+                f"В текущей сборке DaVinci Resolve нет MediaPool.{method_name}; "
+                "бин не может быть создан автоматически."
+            )
+    parent_name = parent_bin.GetName()
+    for subfolder in parent_bin.GetSubFolderList():
+        if subfolder.GetName() == bin_name:
+            raise ImportRunError(
+                f"Бин '{bin_name}' уже существует внутри бина '{parent_name}'."
+            )
+    new_bin = media_pool.AddSubFolder(parent_bin, bin_name)
+    if new_bin is None:
+        raise ImportRunError(
+            f"AddSubFolder не вернул бин '{bin_name}' внутри бина '{parent_name}'."
+        )
+    auto_selected = bool(media_pool.SetCurrentFolder(new_bin))
+    return new_bin, auto_selected
+
+
+def logo_data_uri() -> str:
+    """Return the project logo as a PNG data URI for Fusion HTML widgets.
+
+    The logo is shown through a read-only TextEdit's HTML <img> tag — the
+    pattern of edl_to_clip_name.py and fusion_ui_native_demo.py — because
+    the Icon element needs a file path and menu-run scripts have no
+    __file__ to build one from.
+
+    Returns:
+        A "data:image/png;base64,..." string for the HTML image tag.
+    """
+    return "data:image/png;base64," + LOGO_B64
 
 
 def build_window() -> None:
     """Build and run the import window; blocks until the window closes.
 
     Follows the to_clip_name.py pattern: a Browse button opens the native
-    folder dialog (fusion.RequestDir when the build provides it), and the
-    "Закрыть" button and the window Close both close the console and the
-    window. The folder
+    folder dialog (fusion.RequestDir when the build provides it), the
+    window Close closes the console and the window (the in-window
+    "Закрыть" button is parked, user instruction of 2026-12-13), and the
+    project logo sits at the top of the window as an embedded base64 PNG.
+    The folder
     field starts empty on every launch; the remembered folder only seeds
     the next dialog's starting location. update_window_state is the single
     place that keeps the destination field, the Run button, and the status
@@ -1493,7 +1779,25 @@ def build_window() -> None:
     says the run is ready (green), with a yellow "разные имена" warning
     when the bin name differs from the folder name. The Refresh button
     re-reads the state because the scripting API has no change events for
-    the selection. The import runs synchronously inside the Run handler:
+    the selection. Next to it, the "Добавить <имя папки>" button creates
+    a bin named after the chosen source folder inside the bin currently
+    selected in Resolve, after a confirmation window — a pre-created
+    hidden window shown on demand, because the blocking AddDialog+Exec
+    pattern hung Resolve inside the running loop (user report of
+    2026-12-13) — and selects the new bin so the run conditions
+    re-evaluate immediately; it activates as soon as a folder is
+    chosen. The layout
+    follows the skill's resize-tolerant skeleton: Weight 0 on every real
+    element and container group, group Spacing for fixed gaps, one
+    weighted VGap above the FrameStyle-4 separator and status bar,
+    RecalcLayout after Show and after dynamic text changes. A
+    FrameStyle-4 divider separates the logo header from the form, and
+    the window's MaximumSize pins its width so the add-bin button's
+    label growing with the folder name cannot widen the window. The
+    status
+    bar carries the dynamic message on the left and the author credit
+    "by Vladimir Papin" with SCRIPT_VERSION on the right. The import
+    runs synchronously inside the Run handler:
     console output streams the progress, the status line shows the final
     summary. The Fusion console is opened at startup and re-checked
     before the import whenever it is closed, so the streamed progress
@@ -1501,7 +1805,10 @@ def build_window() -> None:
     present in build 20.3.0.10 by introspection; ShowConsole toggles,
     so it is only called while the console is hidden). While the
     import runs, the action buttons are disabled so queued clicks
-    cannot fire after it (no double-run, no mid-run cancel).
+    cannot fire after it (no double-run, no mid-run cancel). The
+    «Проверка целостности файлов» checkbox (on by default) switches
+    the per-file integrity checks off for a plain import; both the
+    run output and the cumulative report record when it was off.
 
     Returns:
         None.
@@ -1509,16 +1816,44 @@ def build_window() -> None:
     ui = fusion.UIManager
     disp = bmd.UIDispatcher(ui)
 
+    # Resize-tolerant skeleton from the skill: every real element and
+    # container group carries Weight 0, fixed spacing comes from the
+    # groups' Spacing, one weighted VGap absorbs extra window height
+    # above the status bar, and the status bar ends in a FrameStyle-4
+    # separator line. The width is a third narrower than the pre-logo
+    # layout (user instruction of 2026-12-13); the height leaves
+    # headroom for the logo and the unrendered-rows quirk. MaximumSize
+    # pins the width: without it the window re-fits to the layout's
+    # width on every RecalcLayout, and the "Добавить <имя папки>"
+    # button label growing with the folder name made the window jump
+    # wider (observed by the user on 2026-12-13).
     win = disp.AddWindow({
         "ID": "Main_window",
         "WindowTitle": "Добавить шоты и маски",
-        "Geometry": [500, 300, 640, 240],
+        "Geometry": [500, 300, 455, 360],
+        "MaximumSize": [455, 1000],
     }, [
-        ui.VGroup([
-            ui.VGroup({"Spacing": 4}, [
-                ui.VGap(6),
-                make_label(ui, "Папка с графикой для импорта",),
-                ui.HGroup({"MaximumSize": [1020, 24]}, [
+        ui.VGroup({"Spacing": 12, "Weight": 0}, [
+            # Logo: read-only TextEdit with an HTML <img> data URI — the
+            # edl_to_clip_name.py / fusion_ui_native_demo.py pattern; the
+            # PNG itself is embedded as base64 (LOGO_B64 above).
+            ui.TextEdit({
+                "ID": "logoImage",
+                "HTML": '<p align="right"><img src="%s" width="111" '
+                        'height="64"></p>' % logo_data_uri(),
+                "ReadOnly": True,
+                "FrameStyle": 0,
+                "MaximumSize": [1000, 74],
+                "MinimumSize": [150, 74],
+                "Weight": 0,
+            }),
+            # Divider between the logo header and the form (the user
+            # asked for it after the logo): the same native separator
+            # the status bar uses.
+            ui.Label({"Weight": 0, "FrameStyle": 4}),
+            ui.VGroup({"Spacing": 6, "Weight": 0}, [
+                ui.Label({"Text": "Папка с графикой для импорта", "Weight": 0}),
+                ui.HGroup({"Spacing": 8, "Weight": 0}, [
                     ui.LineEdit({
                         "ID": "SourceDir",
                         "Text": "",
@@ -1529,57 +1864,143 @@ def build_window() -> None:
                     }),
                     ui.Button({"ID": "BrowseBtn", "Text": "Browse", "Weight": 1}),
                 ]),
-                ui.VGap(2),
-                make_label(ui, "Бин для импорта графики",),
-                ui.HGroup({"MaximumSize": [1020, 24]}, [
+            ]),
+            ui.VGroup({"Spacing": 6, "Weight": 0}, [
+                ui.Label({"Text": "Бин для импорта графики", "Weight": 0}),
+                ui.HGroup({"Spacing": 8, "Weight": 0}, [
                     ui.LineEdit({
                         "ID": "DestinationBin",
                         "Text": "",
                         "ReadOnly": True,
                         "Weight": 3,
-                        # TextChanged is not enabled by default on elements.
-                        "Events": {"TextChanged": True},
                     }),
                     ui.Button({"ID": "RefreshBtn", "Text": "⟲ Обновить", "Weight": 1}),
-                ]),
-                make_label(ui," ",),
-                ui.VGap(4),
-                ui.HGroup([
-
-                    # The Run button starts disabled; update_window_state
-                    # enables it once all run conditions are met.
+                    # The label shows "Добавить <имя папки>" once a folder
+                    # is chosen; update_window_state keeps it in sync.
                     ui.Button({
-                        "ID": "RunBtn",
-                        "Text": "Выполнить импорт",
+                        "ID": "AddBinBtn",
+                        "Text": "Добавить бин",
                         "Enabled": False,
+                        "Weight": 1,
                     }),
-                    ui.HGap({"Weight": 1}),
-                    ui.Button({
-                        "ID": "CancelBtn",
-                        "Text": "Закрыть",
-                        "Enabled": True,
-                    }),
-                    #ui.HGap({"Weight": 1}),
                 ]),
             ]),
+            # Extra air above the action row (user instruction of
+            # 2026-12-13). Weight 0 keeps the spacer fixed while the
+            # weighted VGap below absorbs resizing; the fixed size rides
+            # MinimumSize because the skill takes fixed spacing from
+            # group Spacing, and a per-child gap is what Spacing cannot
+            # express. Verify the gap height on the live build.
+            ui.VGap({"Weight": 0, "MinimumSize": [0, 16]}),
+            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                # The Run button starts disabled; update_window_state
+                # enables it once all run conditions are met.
+                ui.Button({
+                    "ID": "RunBtn",
+                    "Text": "Выполнить импорт",
+                    "Enabled": False,
+                    "Weight": 0,
+                }),
+                # Integrity-check switch (user instruction of
+                # 2026-12-13): on by default; off means the run imports
+                # without the per-file EXR/TIFF/PNG integrity checks.
+                ui.CheckBox({
+                    "ID": "IntegrityCheck",
+                    "Text": "Проверка целостности файлов",
+                    "Checked": True,
+                    "Weight": 0,
+                }),
+                # The "Закрыть" button is parked for now (user
+                # instruction of 2026-12-13); the window still closes
+                # from the title bar.
+                # ui.Button({"ID": "CancelBtn", "Text": "Закрыть", "Weight": 0}),
+                ui.HGap({"Weight": 1}),
+            ]),
             ui.VGap({"Weight": 1}),
-            make_label(
-                ui,
-                "Выберите папку",
-                color=StatusColor.WARNING,
-                label_id="Status",
-            ),
+            ui.Label({"Weight": 0, "FrameStyle": 4}),
+            # Status bar: the dynamic message on the left, the author
+            # credit with the script version pinned on the right (user
+            # instruction of 2026-12-13); the weighted HGap between them
+            # keeps the credit at the far end at any window width.
+            ui.HGroup([
+                ui.HGap(4),
+                ui.Label({
+                    "ID": "Status",
+                    "Text": StatusColor.WARNING.wrap("Выберите папку"),
+                    "Weight": 0,
+                }),
+                ui.HGap({"Weight": 1}),
+                ui.Label({
+                    "Text": f"by Vladimir Papin · v{SCRIPT_VERSION}",
+                    "Weight": 0,
+                }),
+                ui.HGap(4),
+            ], {"Weight": 0}),
+        ]),
+    ])
+
+    # The bin-creation confirmation: a real window, created once and
+    # left hidden, shown on demand and hidden again. The
+    # AddDialog+Exec version of this confirmation blocked inside the
+    # running run loop and hung Resolve (user report of 2026-12-13);
+    # Show()/Hide() on a pre-created window block nothing, and the main
+    # window's buttons freeze while it is up (the stand-in for
+    # modality, in set_confirm_window_open).
+    confirm_win = disp.AddWindow({
+        "ID": "ConfirmBin_window",
+        "WindowTitle": "Создание бина",
+        "Geometry": [560, 380, 480, 170],
+    }, [
+        ui.VGroup({"Spacing": 12, "Weight": 0}, [
+            # Alignment 4 is Qt::AlignHCenter (UIManager is Qt-based and
+            # the manual lists Alignment without values, so the Qt 5 flag
+            # value is used): the question reads centered in the window.
+            ui.Label({
+                "ID": "ConfirmBinText",
+                "Text": "",
+                "Weight": 0,
+                "Alignment": 4,
+            }),
+            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                ui.HGap({"Weight": 1}),
+                ui.Button({
+                    "ID": "ConfirmYesBtn",
+                    "Text": "Создать бин",
+                    "Weight": 0,
+                }),
+                ui.Button({
+                    "ID": "ConfirmNoBtn",
+                    "Text": "Отмена",
+                    "Weight": 0,
+                }),
+                ui.HGap({"Weight": 1}),
+            ]),
         ]),
     ])
 
     items = win.GetItems()
+    confirm_items = confirm_win.GetItems()
     # The full path chosen in the dialog; the LineEdit shows a shortened
     # form, the import uses this value.
     selected_folder = ""
+    # The bin name the confirmation window is waiting on; set when the
+    # confirmation opens, read when it is answered.
+    pending_bin_name = ""
 
     def set_status(text: str, color) -> None:
-        """Show one message in the bottom status label."""
+        """Show one message in the bottom status label.
+
+        Text longer than MAX_STATUS_CHARS is truncated with an ellipsis
+        and the full text goes to the console: the Label keeps the width
+        measured for its text and RecalcLayout propagates that width to
+        the window, so a single long message would widen the window for
+        good (the bug the truncation exists for).
+        """
+        if len(text) > MAX_STATUS_CHARS:
+            print(text)
+            text = text[:MAX_STATUS_CHARS - 1] + "…"
         items["Status"].Text = color.wrap(text)
+        win.RecalcLayout()
 
     def current_source_path() -> str:
         """Return the full source path: the dialog choice, or the typed text.
@@ -1598,15 +2019,21 @@ def build_window() -> None:
         - folder path is not an existing directory: "Папка не существует"
           (error), disabled;
         - no bin selected in Resolve: "Бин не выбран" (warning), disabled;
-        - bin holds clips: "Бин не пустой" (error), disabled;
+        - bin is not absolutely empty (clips, sub-bins, or timeline
+          mattes): "Бин не пустой" (error), disabled;
         - bin empty but its name differs from the folder name: "Разные
           имена — готов к запуску" (warning), enabled;
         - bin empty and names match: "Готов к запуску" (success), enabled.
 
+        The "Добавить бин" button is synced here too: it activates as
+        soon as a folder is chosen (independent of the bin state), and
+        its label shows the chosen folder's name so the user sees what
+        would be created.
+
         Called at startup, after Browse, after Refresh, on text changes,
-        and after every run. write_status=False refreshes the field and
-        the button without touching the status, so a run's final summary
-        stays on screen.
+        after every run, and after the bin-creation button. write_status
+        =False refreshes the fields and the buttons without touching the
+        status, so a run's final summary stays on screen.
 
         Args:
             write_status: whether the status line may be rewritten.
@@ -1617,6 +2044,17 @@ def build_window() -> None:
         bin_name, bin_is_empty = read_target_bin_state(resolve)
         items["DestinationBin"].Text = bin_name if bin_name else "бин не выбран"
         source_path = current_source_path()
+        # The add-bin button depends only on the folder choice: label it
+        # with the folder name and activate it. A Label/Button keeps the
+        # width of its previous text, so recalc after the label change.
+        add_bin_button = items["AddBinBtn"]
+        if source_path:
+            add_bin_button.Text = f"Добавить {Path(source_path).name}"
+            add_bin_button.Enabled = True
+        else:
+            add_bin_button.Text = "Добавить бин"
+            add_bin_button.Enabled = False
+        win.RecalcLayout()
         if not source_path:
             if write_status:
                 set_status("Выберите папку", StatusColor.WARNING)
@@ -1667,14 +2105,15 @@ def build_window() -> None:
             pass
 
     def set_buttons_during_run(running: bool) -> None:
-        """Disable the action buttons while the import runs, restore after.
+        """Disable the action buttons and the checkbox while the import runs.
 
         Clicks made during the blocked import would be queued until it
         finishes; disabled buttons drop those queued clicks, which
-        prevents a double-run and keeps a mid-run Cancel from closing
-        the window before its summary is seen. RunBtn is disabled at the
-        start and left to update_window_state when the run finishes, so
-        it returns to the state the conditions require.
+        prevents a double-run. RunBtn is disabled at the start and left
+        to update_window_state when the run finishes, so it returns to
+        the state the conditions require. The parked "Закрыть" button
+        (user instruction of 2026-12-13) is not among the ids: it no
+        longer exists in the window.
 
         Args:
             running: True while the import runs, False when it is over.
@@ -1682,21 +2121,134 @@ def build_window() -> None:
         Returns:
             None.
         """
-        for button_id in ("BrowseBtn", "CancelBtn", "RefreshBtn"):
+        for button_id in (
+            "BrowseBtn", "RefreshBtn", "AddBinBtn", "IntegrityCheck",
+        ):
             items[button_id].Enabled = not running
             repaint_element(items[button_id])
         if running:
             items["RunBtn"].Enabled = False
             repaint_element(items["RunBtn"])
 
+    def set_confirm_window_open(confirm_open: bool) -> None:
+        """Freeze the main window while the confirmation window is up.
+
+        The confirmation window cannot be truly modal without blocking
+        the run loop, so the main window's action buttons are disabled
+        while it shows — the stand-in for modality. Closing it re-syncs
+        the add-bin and Run buttons through update_window_state.
+
+        Args:
+            confirm_open: True while the confirmation window is visible.
+
+        Returns:
+            None.
+        """
+        items["BrowseBtn"].Enabled = not confirm_open
+        items["RefreshBtn"].Enabled = not confirm_open
+        if confirm_open:
+            items["AddBinBtn"].Enabled = False
+            items["RunBtn"].Enabled = False
+        else:
+            update_window_state(write_status=False)
+
+    def open_bin_confirmation(folder_name: str, parent_bin_name: str) -> None:
+        """Show the confirmation window for creating one bin.
+
+        Nothing blocks: the window was created hidden before the run
+        loop and is only shown now, so the dispatcher keeps dispatching
+        its buttons. The AddDialog+Exec version of this confirmation
+        blocked inside the running loop and hung Resolve (user report
+        of 2026-12-13).
+
+        Args:
+            folder_name: the bin name the confirmation proposes.
+            parent_bin_name: the bin it would be created inside.
+
+        Returns:
+            None.
+        """
+        nonlocal pending_bin_name
+        pending_bin_name = folder_name
+        confirm_items["ConfirmBinText"].Text = (
+            f"Создать бин '{folder_name}' внутри бина '{parent_bin_name}'?"
+        )
+        # The label keeps the width of its previous text; recalc so the
+        # question is not clipped at the old measurement.
+        confirm_win.RecalcLayout()
+        set_confirm_window_open(True)
+        confirm_win.Show()
+
+    def create_pending_bin() -> None:
+        """Run the bin creation the confirmation window approved.
+
+        Re-reads the project, media pool, and current bin at confirm
+        time: the confirmation window is not app-modal, so the selection
+        in Resolve may have changed while it was up.
+
+        Returns:
+            None.
+        """
+        folder_name = pending_bin_name
+        project = resolve.GetProjectManager().GetCurrentProject()
+        if project is None:
+            set_status("Ошибка. В Resolve не открыт проект.", StatusColor.ERROR)
+            return
+        media_pool = project.GetMediaPool()
+        if media_pool is None:
+            set_status("Ошибка. У проекта нет media pool.", StatusColor.ERROR)
+            return
+        current_bin = media_pool.GetCurrentFolder()
+        if current_bin is None:
+            set_status(
+                "Выберите целевой бин в media pool", StatusColor.WARNING
+            )
+            return
+        try:
+            _new_bin, auto_selected = create_target_bin(
+                media_pool, current_bin, folder_name
+            )
+        except ImportRunError as error:
+            set_status(f"Ошибка. {error}", StatusColor.ERROR)
+            print(f"ОШИБКА: {error}")
+            return
+        if auto_selected:
+            set_status(
+                f"Бин '{folder_name}' создан и выбран", StatusColor.SUCCESS
+            )
+        else:
+            set_status(
+                f"Бин '{folder_name}' создан, но не выбрался автоматически — "
+                "выберите его в media pool",
+                StatusColor.WARNING,
+            )
+        # Refresh the destination field and the Run button against the
+        # new bin without overwriting the status just written.
+        update_window_state(write_status=False)
+
+    def on_confirm_yes(ev) -> None:
+        """Create the pending bin, then hide the confirmation window."""
+        confirm_win.Hide()
+        set_confirm_window_open(False)
+        create_pending_bin()
+
+    def on_confirm_cancel(ev) -> None:
+        """Hide the confirmation window without creating anything."""
+        confirm_win.Hide()
+        set_confirm_window_open(False)
+        set_status("Создание бина отменено", StatusColor.WARNING)
+
     def on_close(ev) -> None:
         """Close the console (when open) and leave the run loop.
 
-        Bound to both the title-bar Close and the "Закрыть" button: the
-        script opened the console, so closing the window closes it too.
-        ShowConsole toggles the console, so it is called only while the
-        console is visible (guarded by IsConsoleShowing).
+        Bound to the title-bar Close (the in-window "Закрыть" button is
+        parked, user instruction of 2026-12-13): the script opened the
+        console, so closing the window closes it too. ShowConsole
+        toggles the console, so it is called only while the console is
+        visible (guarded by IsConsoleShowing). The confirmation window
+        is a separate window; hide it so it cannot outlive the script.
         """
+        confirm_win.Hide()
         if fusion.IsConsoleShowing():
             fusion.ShowConsole()
         disp.ExitLoop()
@@ -1704,6 +2256,35 @@ def build_window() -> None:
     def on_refresh_clicked(ev) -> None:
         """Re-read the window state; the bin may have changed in Resolve."""
         update_window_state()
+
+    def on_add_bin_clicked(ev) -> None:
+        """Validate the inputs and open the bin-creation confirmation.
+
+        The bin itself is created only after the confirmation window
+        says yes (user instruction of 2026-12-13); this handler checks
+        the prerequisites and shows the confirmation, nothing blocks.
+        """
+        source_path = current_source_path()
+        if not source_path:
+            set_status("Сначала выберите папку", StatusColor.WARNING)
+            return
+        folder_name = Path(source_path).name
+        project = resolve.GetProjectManager().GetCurrentProject()
+        if project is None:
+            set_status("Ошибка. В Resolve не открыт проект.", StatusColor.ERROR)
+            return
+        media_pool = project.GetMediaPool()
+        if media_pool is None:
+            set_status("Ошибка. У проекта нет media pool.", StatusColor.ERROR)
+            return
+        current_bin = media_pool.GetCurrentFolder()
+        if current_bin is None:
+            set_status(
+                "Выберите целевой бин в media pool",
+                StatusColor.WARNING,
+            )
+            return
+        open_bin_confirmation(folder_name, current_bin.GetName())
 
     def on_source_dir_changed(ev) -> None:
         """Re-evaluate the window state after the path field changes."""
@@ -1727,7 +2308,9 @@ def build_window() -> None:
             items["SourceDir"].Text = short_path_display(folder)
             # Remember the folder so the next dialog opens there.
             save_last_source_folder(folder)
-            set_status(f"Выбрана папка: {folder}", StatusColor.INFO)
+            # Short status: the full path would widen the status Label
+            # (and the window) for good; the console gets the full line.
+            set_status("Папка выбрана", StatusColor.INFO)
             print(f"Выбрана папка: {folder}")
             update_window_state()
         else:
@@ -1749,9 +2332,13 @@ def build_window() -> None:
         # the event loop blocks for the synchronous import.
         if not fusion.IsConsoleShowing():
             fusion.ShowConsole()
+        # The integrity switch is read once, at the start of the run;
+        # toggling it mid-run (the checkbox freezes during the run)
+        # cannot affect the run that is already under way.
+        check_integrity = bool(items["IntegrityCheck"].Checked)
         set_buttons_during_run(True)
         try:
-            summary = run_import(resolve, source_folder)
+            summary = run_import(resolve, source_folder, check_integrity)
             set_status(f"Готово. {summary}", StatusColor.SUCCESS)
         except ImportRunError as error:
             set_status(f"Ошибка. {error}", StatusColor.ERROR)
@@ -1765,10 +2352,18 @@ def build_window() -> None:
     win.On["Main_window"].Close = on_close
     win.On.BrowseBtn.Clicked = on_browse_clicked
     win.On.RunBtn.Clicked = on_run_clicked
-    # The "Закрыть" button closes like the title-bar Close.
-    win.On.CancelBtn.Clicked = on_close
+    # The "Закрыть" button is parked for now (user instruction of
+    # 2026-12-13); the title-bar Close above still closes the window.
+    # win.On.CancelBtn.Clicked = on_close
     win.On.RefreshBtn.Clicked = on_refresh_clicked
+    win.On.AddBinBtn.Clicked = on_add_bin_clicked
     win.On.SourceDir.TextChanged = on_source_dir_changed
+    # The confirmation window: its buttons create or cancel the pending
+    # bin; its title-bar Close counts as cancel — it must never reach
+    # ExitLoop, which would close the whole script with the main window.
+    confirm_win.On.ConfirmYesBtn.Clicked = on_confirm_yes
+    confirm_win.On.ConfirmNoBtn.Clicked = on_confirm_cancel
+    confirm_win.On["ConfirmBin_window"].Close = on_confirm_cancel
 
     if not hasattr(fusion, "RequestDir"):
         # No native folder dialog in this build: allow typing the path;
@@ -1782,12 +2377,22 @@ def build_window() -> None:
     update_window_state()
 
     win.Show()
+    # A window opened at its requested Geometry can leave the last rows
+    # of a taller-than-window layout unrendered until a manual resize;
+    # forcing a recalculation right after Show mitigates it (the
+    # UIREFERENCE quirk of 2026-12-12).
+    win.RecalcLayout()
     # Show the console when it is closed: it is where the run progress
     # streams. ShowConsole toggles the console when it is already visible,
     # so it must not be called unconditionally.
     if not fusion.IsConsoleShowing():
         fusion.ShowConsole()
-    disp.RunLoop()
+    try:
+        disp.RunLoop()
+    except KeyError:
+        # Teardown quirk: a trailing event can raise KeyError 'who'
+        # after the window is gone; treat it as a normal exit.
+        pass
     win.Hide()
     print("Окно закрыто; работа скрипта завершена.")
 

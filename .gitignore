@@ -16,3 +16,7 @@ import_reports.html
 
 # Local agent skills (project-local, not part of the repository)
 .dsh/
+
+# Fusion UI demos and reference PDFs (local-only)
+fusion_ui_*.py
+*.pdf
