@@ -1210,9 +1210,14 @@ def build_window() -> None:
                     }),
                 ]),
             ]),
-            # No weighted VGap absorber here: the section above takes
-            # the window's extra height (Weight 1) so the timeline Tree
-            # gets it instead of an empty middle (2026-12-13).
+            # The weighted VGap absorber after the action row: without
+            # it the leftover window height stretches every unweighted
+            # child (the giant buttons of the 2026-12-13 tall-window
+            # screenshot); with it the source hint and the buttons stay
+            # pinned under the section and the empty band sits here,
+            # above the status divider. The section keeps Weight 1 so
+            # the timeline Tree still grows with the window.
+            ui.VGap({"Weight": 1}),
             # Divider above the status bar — always present (the skill's
             # layout rule, user instruction of 2026-12-13).
             ui.Label({"Weight": 0, "FrameStyle": 4}),
