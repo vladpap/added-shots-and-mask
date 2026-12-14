@@ -96,6 +96,67 @@ SETTINGS_DIRECTORY = os.path.expanduser(
 # 2026-12-13).
 PLACE_SHOTS_SCRIPT_NAME = "place_shots.py"
 
+# The 16 named clip colors and their hex values — the same list and
+# map place_shots.py uses (user design of 2026-12-13); copied rather
+# than imported because menu scripts are standalone.
+CLIP_COLORS = [
+    "Orange", "Apricot", "Yellow", "Lime",
+    "Olive", "Green", "Teal", "Navy",
+    "Blue", "Purple", "Violet", "Pink",
+    "Tan", "Beige", "Brown", "Chocolate",
+]
+
+# Approximate hex values for the preview icons in the marking rows.
+COLOR_CLIP = {
+    "Orange":    "#EB6E01",
+    "Apricot":   "#FFA833",
+    "Yellow":    "#D4AD1F",
+    "Lime":      "#9FC615",
+    "Olive":     "#5F9921",
+    "Green":     "#448F65",
+    "Teal":      "#019899",
+    "Navy":      "#005278",
+    "Blue":      "#4376A1",
+    "Purple":    "#9972A0",
+    "Violet":    "#D0568D",
+    "Pink":      "#E98CB5",
+    "Tan":       "#B9AF97",
+    "Beige":     "#C4A07C",
+    "Brown":     "#996601",
+    "Chocolate": "#8C5A3F",
+}
+
+# Resolve's real flag palette — the API type stubs define FlagColor as
+# this literal (same names as MarkerColor). The flag row's combo
+# offers these names, not the clip labels (user instruction of
+# 2026-12-13).
+FLAG_COLORS = [
+    "Blue", "Cyan", "Green", "Yellow", "Red", "Pink", "Purple", "Fuchsia",
+    "Rose", "Lavender", "Sky", "Mint", "Lemon", "Sand", "Cocoa", "Cream",
+]
+
+# Approximate hex values for tinting the flag icon preview; the color
+# name is what the flag feature applies (user instruction of
+# 2026-12-13).
+FLAG_COLOR_HEX = {
+    "Blue":     "#3498DB",
+    "Cyan":     "#1ABC9C",
+    "Green":    "#2ECC71",
+    "Yellow":   "#F1C40F",
+    "Red":      "#E74C3C",
+    "Pink":     "#F48FB1",
+    "Purple":   "#9B59B6",
+    "Fuchsia":  "#E0218A",
+    "Rose":     "#FF6699",
+    "Lavender": "#B57EDC",
+    "Sky":      "#87CEEB",
+    "Mint":     "#98FF98",
+    "Lemon":    "#FDE74C",
+    "Sand":     "#C2B280",
+    "Cocoa":    "#8B5A3C",
+    "Cream":    "#FFFDD0",
+}
+
 # The cumulative text report lives in the user's Documents/Scripts
 # folder (user instruction of 2026-12-13 — the folder is created on
 # demand by append_report_entry) and accumulates one entry per
@@ -110,7 +171,7 @@ REPORT_RULE = "=" * 80
 # Script version shown in the status bar credit ("by Vladimir Papin ·
 # vX.Y.Z", user instruction of 2026-12-13). Bump it on every change that
 # should be visible to the users of the window.
-SCRIPT_VERSION = "1.2.0"
+SCRIPT_VERSION = "1.6.0"
 
 # Status messages longer than this are truncated with an ellipsis in the
 # window and printed in full to the console. The status Label keeps the
@@ -1401,7 +1462,10 @@ def attach_matte(media_storage, shot_item, matte: SequenceFolder) -> None:
         )
 
 
-def run_import(resolve, source_folder: Path, check_integrity: bool = True) -> str:
+def run_import(
+    resolve, source_folder: Path, check_integrity: bool = True,
+    clip_color: str | None = None, flag_color: str | None = None,
+) -> str:
     """Run the full shot and matte import; return a status summary string.
 
     Ports the external script's main flow: bin checks, reference settings,
@@ -1416,6 +1480,11 @@ def run_import(resolve, source_folder: Path, check_integrity: bool = True) -> st
         resolve: the Resolve application object (the injected global).
         source_folder: the source folder to import from.
         check_integrity: False skips the per-file integrity checks
+        clip_color: clip-color name applied to every imported shot
+            (None skips the coloring); flag_color: flag-color name
+            applied to every imported shot that has a matte (None
+            skips the flagging) — the window's marking rows (user
+            instruction of 2026-12-14).
             (EXR structure, TIFF decompression, PNG CRC, EXR size
             outliers, frame continuity) for shots and mattes alike —
             the window's "Проверка целостности файлов" checkbox, off
@@ -1455,7 +1524,8 @@ def run_import(resolve, source_folder: Path, check_integrity: bool = True) -> st
     sys.stdout = collector
     try:
         summary = _run_import_body(
-            project, media_pool, media_storage, source_folder, check_integrity
+            project, media_pool, media_storage, source_folder,
+            check_integrity, clip_color, flag_color,
         )
     finally:
         sys.stdout = collector.original_stream
@@ -1468,6 +1538,7 @@ def run_import(resolve, source_folder: Path, check_integrity: bool = True) -> st
 def _run_import_body(
     project, media_pool, media_storage, source_folder: Path,
     check_integrity: bool = True,
+    clip_color: str | None = None, flag_color: str | None = None,
 ) -> str:
     """Run the scan, gates, import, and report of one import.
 
@@ -1520,6 +1591,10 @@ def _run_import_body(
     imported_shots = 0
     skipped_shots = []
     matte_count_mismatches = []
+    # Marking counters (user instruction of 2026-12-14): how many
+    # shots got the clip color and how many masked shots got the flag.
+    colored_count = 0
+    flagged_count = 0
     shot_table_widths = compute_shot_table_widths(shots)
     table_header_printed = False
     for shot in shots:
@@ -1599,6 +1674,20 @@ def _run_import_body(
             matte_count_mismatches.append(
                 (shot.path.name, attached_count, len(attached_mattes))
             )
+        # The marking rows applied per shot (user instruction of
+        # 2026-12-14): the color on every imported shot, the flag on
+        # every shot whose matte list is non-empty — the same list the
+        # mismatch check above uses.
+        if clip_color:
+            if shot_item.SetClipColor(clip_color):
+                colored_count += 1
+            else:
+                print(f"  {shot.path.name}: SetClipColor не сработал.")
+        if flag_color and attached_mattes:
+            if shot_item.AddFlag(flag_color):
+                flagged_count += 1
+            else:
+                print(f"  {shot.path.name}: AddFlag не сработал.")
         if not table_header_printed:
             print(format_shot_table_header(shot_table_widths))
             table_header_printed = True
@@ -1624,6 +1713,10 @@ def _run_import_body(
         # (user instruction of 2026-12-13); the warning near the top of
         # the run output says it too, this line makes it unmissable.
         summary_parts.append("проверка целостности: отключена")
+    if clip_color:
+        summary_parts.append(f"окрашено шотов: {colored_count}")
+    if flag_color:
+        summary_parts.append(f"под флагов: {flagged_count}")
     print("\nОтчёт: " + ", ".join(summary_parts) + ".")
     if skipped_shots:
         print("Пропущенные шоты:")
@@ -1654,7 +1747,15 @@ def _run_import_body(
                 f"в бине {reported_count}"
             )
 
-    return f"Импортировано шотов: {imported_shots}, пропущено: {len(skipped_shots)}"
+    summary = (
+        f"Импортировано шотов: {imported_shots}, "
+        f"пропущено: {len(skipped_shots)}"
+    )
+    if clip_color:
+        summary += f", окрашено: {colored_count}"
+    if flag_color:
+        summary += f", флагов: {flagged_count}"
+    return summary
 
 
 def short_path_display(full_path: str) -> str:
@@ -1822,7 +1923,14 @@ def build_window() -> None:
     instruction of 2026-12-13): it stays hidden until an import
     succeeds for the current folder and bin, hides again when either
     changes, and on press closes this window and, after its RunLoop
-    ends, runs place_shots in-process. The Refresh button
+    ends, runs place_shots in-process. Above the Run button sit two
+    clip-marking rows (user design of 2026-12-13): checkbox, preview
+    icon, combo and caption — clip color from Resolve's label palette
+    (default Green) and flag for clips with a mask from Resolve's flag
+    palette (default Fuchsia), the flag's icon a tinted text glyph;
+    with a checkbox on, the run colors every imported shot with the
+    clip color and flags every shot that has a matte with the flag
+    color (user instruction of 2026-12-14). The Refresh button
     re-reads the state because the scripting API has no change events for
     the selection. Next to it, the "Добавить <имя папки>" button creates
     a bin named after the chosen source folder inside the bin currently
@@ -1875,7 +1983,7 @@ def build_window() -> None:
     win = disp.AddWindow({
         "ID": "Main_window",
         "WindowTitle": "Добавить шоты и маски",
-        "Geometry": [500, 300, 455, 400],
+        "Geometry": [500, 300, 455, 460],
         "MaximumSize": [455, 1000],
     }, [
         ui.VGroup({"Spacing": 12, "Weight": 0}, [
@@ -1936,7 +2044,43 @@ def build_window() -> None:
             # MinimumSize because the skill takes fixed spacing from
             # group Spacing, and a per-child gap is what Spacing cannot
             # express. Verify the gap height on the live build.
-            ui.VGap({"Weight": 0, "MinimumSize": [0, 16]}),
+            # The two clip-marking rows above the Run button (user
+            # design of 2026-12-13): checkbox, preview icon, combo,
+            # caption. The color row previews with the solid square
+            # tinted to its selection; the flag row uses the 🏴 emoji,
+            # which color emoji fonts cannot tint. The combos offer
+            # Resolve's real palettes: clip labels for the color, flag
+            # colors for the flag. Defaults: Green and Fuchsia (user
+            # instruction of 2026-12-13). The application rules for
+            # the checkboxes follow in a later change.
+            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                ui.CheckBox({"ID": "ClipColorCheck", "Text": "", "Weight": 0}),
+                ui.Label({"ID": "ClipColorIcon", "Text": "█", "Weight": 0}),
+                ui.ComboBox({"ID": "ClipColorCombo", "Weight": 0}),
+                ui.Label({"Text": "Цвет клипа", "Weight": 0}),
+            ]),
+            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                ui.CheckBox({"ID": "FlagMaskCheck", "Text": "", "Weight": 0}),
+                # The flag icon is the text flag glyph ⚑ enlarged
+                # through the font-size tag and tinted through the
+                # color tag (user instruction of 2026-12-13): the
+                # emoji route was rejected, color emoji cannot be
+                # tinted, and the TextEdit image route fought the
+                # layout twice.
+                ui.Label({
+                    "ID": "FlagMaskIcon",
+                    "Text": (
+                        f"<font color='{FLAG_COLOR_HEX['Fuchsia']}' "
+                        "size='5'>⚑</font>"
+                    ),
+                    "Weight": 0,
+                }),
+                ui.ComboBox({"ID": "FlagMaskCombo", "Weight": 0}),
+                ui.Label({"Text": "Флаг для клипа с маской", "Weight": 0}),
+            ]),
+            # No fixed gap above the action row: the outer Spacing 12
+            # is the air the user wants (2026-12-13 — the row must sit
+            # close under the marking rows).
             ui.HGroup({"Spacing": 8, "Weight": 0}, [
                 # The Run button starts disabled; update_window_state
                 # enables it once all run conditions are met.
@@ -2351,6 +2495,37 @@ def build_window() -> None:
         place_shots_handoff = True
         on_close(ev)
 
+    def tint_marking_rows() -> None:
+        """Tint the clip-color row's preview square to its combo color.
+
+        The flag row's 🏴 is a color emoji: font tags cannot tint it,
+        so it stays as drawn (user instruction of 2026-12-13).
+        """
+        selected_index = items["ClipColorCombo"].CurrentIndex
+        if 0 <= selected_index < len(CLIP_COLORS):
+            hex_color = COLOR_CLIP[CLIP_COLORS[selected_index]]
+            items["ClipColorIcon"].Text = (
+                f"<font color='{hex_color}'>█</font>"
+            )
+
+    def on_marking_color_changed(ev) -> None:
+        """Re-tint the marking rows' icons after a combo change."""
+        tint_marking_rows()
+
+    def on_flag_color_changed(ev) -> None:
+        """Re-tint the enlarged flag glyph to the combo's selection.
+
+        The icon is the text flag glyph ⚑ in an enlarged font tag;
+        both color and size follow the combo (user instruction of
+        2026-12-13).
+        """
+        selected_index = items["FlagMaskCombo"].CurrentIndex
+        if 0 <= selected_index < len(FLAG_COLORS):
+            hex_color = FLAG_COLOR_HEX[FLAG_COLORS[selected_index]]
+            items["FlagMaskIcon"].Text = (
+                f"<font color='{hex_color}' size='5'>⚑</font>"
+            )
+
     def on_refresh_clicked(ev) -> None:
         """Re-read the window state; the bin may have changed in Resolve."""
         update_window_state()
@@ -2415,6 +2590,24 @@ def build_window() -> None:
             set_status("Выбор папки отменён", StatusColor.WARNING)
             print("Выбор папки отменён")
 
+    def selected_clip_color():
+        """Return the clip-color combo selection when the checkbox is on."""
+        if not items["ClipColorCheck"].Checked:
+            return None
+        selected_index = items["ClipColorCombo"].CurrentIndex
+        if 0 <= selected_index < len(CLIP_COLORS):
+            return CLIP_COLORS[selected_index]
+        return None
+
+    def selected_flag_color():
+        """Return the flag combo selection when the checkbox is on."""
+        if not items["FlagMaskCheck"].Checked:
+            return None
+        selected_index = items["FlagMaskCombo"].CurrentIndex
+        if 0 <= selected_index < len(FLAG_COLORS):
+            return FLAG_COLORS[selected_index]
+        return None
+
     def on_run_clicked(ev) -> None:
         """Run the import for the chosen folder and report the outcome.
 
@@ -2442,7 +2635,10 @@ def build_window() -> None:
         check_integrity = bool(items["IntegrityCheck"].Checked)
         set_buttons_during_run(True)
         try:
-            summary = run_import(resolve, source_folder, check_integrity)
+            summary = run_import(
+                resolve, source_folder, check_integrity,
+                selected_clip_color(), selected_flag_color(),
+            )
             # The handover button appears only after a successful
             # import: remember the configuration it succeeded for.
             place_shots_import_done = True
@@ -2486,6 +2682,17 @@ def build_window() -> None:
     # only seeds the next dialog's starting location. The initial state of
     # the destination field, the Run button, and the status is computed in
     # this single place.
+    # Fill the two marking combos with Resolve's real palettes and set
+    # the defaults: clip color Green, flag Fuchsia (user instruction
+    # of 2026-12-13).
+    items["ClipColorCombo"].AddItems(CLIP_COLORS)
+    items["FlagMaskCombo"].AddItems(FLAG_COLORS)
+    items["ClipColorCombo"].CurrentIndex = CLIP_COLORS.index("Green")
+    items["FlagMaskCombo"].CurrentIndex = FLAG_COLORS.index("Fuchsia")
+    win.On["ClipColorCombo"].CurrentIndexChanged = on_marking_color_changed
+    win.On["FlagMaskCombo"].CurrentIndexChanged = on_flag_color_changed
+    tint_marking_rows()
+
     update_window_state()
 
     win.Show()
