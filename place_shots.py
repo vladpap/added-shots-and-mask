@@ -12,8 +12,9 @@ Placement rules (agreed with the user on 2026-12-08):
   the full list of unready timelines and stops without placing anything;
 - a source clip is placed when its base name (clip name without the
   bracketed frame counters and without the _vNNN version suffix)
-  matches a timeline item; the clip lands whole on the timeline's top
-  video track at the matched item's start frame;
+  matches a timeline item; the comparison ignores letter case (user
+  instruction of 2026-12-14); the clip lands whole on the timeline's
+  top video track at the matched item's start frame;
 - a source clip without a match is not placed; the final report lists
   the number of clips submitted, the number placed, and the names of
   the clips not placed; a timeline without any match reports
@@ -82,7 +83,7 @@ PROJECT_SETTINGS_FILE_NAME = "place_shots_projects.json"
 # Script version shown in the status bar credit ("by Vladimir Papin ·
 # vX.Y.Z"). Bump it on every change that should be visible to the
 # users of the window.
-SCRIPT_VERSION = "1.3.0"
+SCRIPT_VERSION = "1.4.0"
 
 # Status messages longer than this are truncated with an ellipsis in the
 # window and printed in full to the console (the add_shots_masks.py fix
@@ -566,6 +567,17 @@ def extract_base_name(clip_name: str) -> str:
     return VERSION_SUFFIX_PATTERN.sub("", without_range)
 
 
+def match_key(clip_name: str) -> str:
+    """The comparison key for matching a clip to a timeline item.
+
+    The shot base name (extract_base_name) case-folded: the match
+    ignores letter case (user instruction of 2026-12-14), so "PRT_0660"
+    and "prt_0660" are the same shot. Both sides of every comparison
+    (timeline items and source clips) run through this function.
+    """
+    return extract_base_name(clip_name).casefold()
+
+
 def resolve_source_clips(media_pool):
     """Return the source clips and a description of where they came from.
 
@@ -619,23 +631,25 @@ def collect_unready_timelines(timelines: list) -> list:
 
 
 def index_timeline_bases(timeline) -> dict:
-    """Map every timeline item base name to its track and start frame.
+    """Map every timeline item match key to its track and start frame.
 
-    Scans all video tracks. When a base appears on several tracks
-    (version stacks share their position), the first found wins.
+    Scans all video tracks. Keys are match_key values (base name,
+    case-folded), so lookups ignore letter case. When a base appears
+    on several tracks (version stacks share their position), the first
+    found wins.
 
     Args:
         timeline: the Timeline object to index.
 
     Returns:
-        {base_name: (track_index, start_frame)} for all video items.
+        {base_key: (track_index, start_frame)} for all video items.
     """
     bases = {}
     for track in range(1, timeline.GetTrackCount("video") + 1):
         for item in timeline.GetItemListInTrack("video", track) or []:
-            base_name = extract_base_name(item.GetName())
-            if base_name not in bases:
-                bases[base_name] = (track, item.GetStart(False))
+            base_key = match_key(item.GetName())
+            if base_key not in bases:
+                bases[base_key] = (track, item.GetStart(False))
     return bases
 
 
@@ -853,8 +867,8 @@ def _run_placement_body(
             bases = index_timeline_bases(timeline)
             matches = []
             for clip_index, clip in enumerate(source_clips):
-                base_name = extract_base_name(clip.GetName())
-                matched = bases.get(base_name)
+                base_key = match_key(clip.GetName())
+                matched = bases.get(base_key)
                 if matched is not None:
                     matches.append((clip_index, clip, matched[1]))
             if not matches:
