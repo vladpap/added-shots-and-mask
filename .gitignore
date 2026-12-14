@@ -20,3 +20,6 @@ import_reports.html
 # Fusion UI demos and reference PDFs (local-only)
 fusion_ui_*.py
 *.pdf
+
+# Video tutorial storyboard (local-only, not for the repository)
+VIDEO_SCRIPT.md
