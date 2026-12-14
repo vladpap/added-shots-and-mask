@@ -82,14 +82,16 @@ PROJECT_SETTINGS_FILE_NAME = "place_shots_projects.json"
 # Script version shown in the status bar credit ("by Vladimir Papin ·
 # vX.Y.Z"). Bump it on every change that should be visible to the
 # users of the window.
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.3.0"
 
 # Status messages longer than this are truncated with an ellipsis in the
 # window and printed in full to the console (the add_shots_masks.py fix
 # of 2026-12-13): the status Label keeps the width measured for its
 # text and a RecalcLayout propagates that width to the window, so one
-# long message would widen the window for good.
-MAX_STATUS_CHARS = 34
+# long message would widen the window for good. Extended to a round
+# 50 on 2026-12-14 (user instruction); the window's
+# MaximumSize width cap still bounds the real width.
+MAX_STATUS_CHARS = 50
 
 # The 16 named clip colors that DaVinci Resolve supports — the list
 # to_clip_name.py (edl_to_clip_name.py) uses (user pointer of
@@ -119,6 +121,35 @@ COLOR_CLIP = {
     "Beige":     "#C4A07C",
     "Brown":     "#996601",
     "Chocolate": "#8C5A3F",
+}
+
+# Resolve's real flag palette — the API type stubs define FlagColor as
+# this literal (same names as MarkerColor). The flag row's combo offers
+# these names (user instruction of 2026-12-14).
+FLAG_COLORS = [
+    "Blue", "Cyan", "Green", "Yellow", "Red", "Pink", "Purple", "Fuchsia",
+    "Rose", "Lavender", "Sky", "Mint", "Lemon", "Sand", "Cocoa", "Cream",
+]
+
+# Approximate hex values for tinting the flag glyph preview; the color
+# name is what the flag feature applies.
+FLAG_COLOR_HEX = {
+    "Blue":     "#3498DB",
+    "Cyan":     "#1ABC9C",
+    "Green":    "#2ECC71",
+    "Yellow":   "#F1C40F",
+    "Red":      "#E74C3C",
+    "Pink":     "#F48FB1",
+    "Purple":   "#9B59B6",
+    "Fuchsia":  "#E0218A",
+    "Rose":     "#FF6699",
+    "Lavender": "#B57EDC",
+    "Sky":      "#87CEEB",
+    "Mint":     "#98FF98",
+    "Lemon":    "#FDE74C",
+    "Sand":     "#C2B280",
+    "Cocoa":    "#8B5A3C",
+    "Cream":    "#FFFDD0",
 }
 
 # The logo PNG as raw base64. assets/logo.b64 in the project is the
@@ -425,8 +456,11 @@ def project_settings_path() -> str:
 
     The file lives next to the scripts (SETTINGS_DIRECTORY) and holds
     one JSON record per project: the clip-color checkbox, the selected
-    color, and the checked timeline names (user instruction of
-    2026-12-13).
+    color, the flag checkbox, the selected flag color, and the checked
+    timeline names (user instruction of 2026-12-13, flag fields
+    2026-12-14). Records written before the flag fields lack those
+    keys; the reader falls back to the defaults via .get, so old
+    records stay valid.
 
     Returns:
         Absolute path of the settings file.
@@ -690,7 +724,8 @@ def frame_to_timecode(timeline, frame: int) -> str:
 
 def _run_placement_body(
     project, media_pool, source_clips, source_description, timelines,
-    clip_color: str | None = None,
+    clip_color: str | None = None, flag_color: str | None = None,
+    clear_old_flags: bool = False,
 ) -> str:
     """Run the pre-check gate and the placement; return the summary.
 
@@ -713,6 +748,14 @@ def _run_placement_body(
             coloring); every source MediaPoolItem gets it through
             SetClipColor after the gate, with the failures reported by
             name.
+        flag_color: flag name for the source clips that have a matte
+            (None skips the flagging); each such clip gets it through
+            AddFlag, with the failures reported by name.
+        clear_old_flags: with the flag feature on, clear every flagged
+            clip's existing flags (ClearFlags("All")) before writing
+            the new one; a clip whose clearing fails is skipped and
+            reported, so the new flag never lands on top of old ones
+            (user instruction of 2026-12-14).
 
     Returns:
         The short Russian summary string for the status line.
@@ -757,6 +800,40 @@ def _run_placement_body(
             print(
                 "ПРЕДУПРЕЖДЕНИЕ: SetClipColor недоступен в этой "
                 "сборке — окрашивание клипов пропущено."
+            )
+
+    # Flag application (user instruction of 2026-12-14): the shots
+    # that have a matte get the flag color through AddFlag; the matte
+    # list is the one Resolve reports for the clip.
+    flagged_count = 0
+    flag_failed_names = []
+    flag_api_missing = False
+    if flag_color:
+        for clip in source_clips:
+            if not callable(getattr(clip, "AddFlag", None)):
+                flag_api_missing = True
+                break
+            if clear_old_flags and not callable(
+                getattr(clip, "ClearFlags", None)
+            ):
+                flag_api_missing = True
+                break
+            if not media_pool.GetClipMatteList(clip):
+                continue
+            # Clear first, then write the new flag (user instruction
+            # of 2026-12-14): a clip whose old flags refuse to clear
+            # is skipped, so the new flag never stacks on old ones.
+            if clear_old_flags and not clip.ClearFlags("All"):
+                flag_failed_names.append(clip.GetName())
+                continue
+            if clip.AddFlag(flag_color):
+                flagged_count += 1
+            else:
+                flag_failed_names.append(clip.GetName())
+        if flag_api_missing:
+            print(
+                "ПРЕДУПРЕЖДЕНИЕ: AddFlag недоступен в этой "
+                "сборке — флаги клипов пропущены."
             )
 
     original_timeline = project.GetCurrentTimeline()
@@ -832,16 +909,35 @@ def _run_placement_body(
             )
             for clip_name in color_failed_names:
                 print(f"  {clip_name}")
-    return (
+    if flag_color:
+        if flag_api_missing:
+            print(f"Флаги '{flag_color}': пропущено (нет AddFlag).")
+        else:
+            print(
+                f"Под флагов '{flag_color}': {flagged_count}"
+                + (
+                    f"; не под флагов: {len(flag_failed_names)}"
+                    if flag_failed_names
+                    else ""
+                )
+                + "."
+            )
+            for clip_name in flag_failed_names:
+                print(f"  {clip_name}")
+    summary = (
         f"Передано: {len(source_clips)}; "
         f"подставлено: {placed_count}; "
         f"не подставлено: {len(not_placed_names)}"
     )
+    if flag_color:
+        summary += f"; флагов: {flagged_count}"
+    return summary
 
 
 def run_placement(
     resolve, source_clips, source_description, timelines,
-    clip_color: str | None = None,
+    clip_color: str | None = None, flag_color: str | None = None,
+    clear_old_flags: bool = False,
 ) -> str:
     """Run the full placement; return a status summary string.
 
@@ -859,6 +955,13 @@ def run_placement(
         clip_color: color name for the source clips (None skips the
             coloring) — the window's «Изменить цвет клипов» checkbox
             and its combo (user instruction of 2026-12-13).
+        flag_color: flag name for the source clips that have a matte
+            (None skips the flagging) — the window's «Установить флаг
+            (шот с маской)» checkbox and its combo (user instruction
+            of 2026-12-14).
+        clear_old_flags: clear the flagged clips' old flags before
+            writing the new one — the window's «Очистить старые флаги»
+            checkbox (user instruction of 2026-12-14).
 
     Returns:
         A short Russian summary for the window status line.
@@ -888,7 +991,7 @@ def run_placement(
     try:
         summary = _run_placement_body(
             project, media_pool, source_clips, source_description,
-            timelines, clip_color,
+            timelines, clip_color, flag_color, clear_old_flags,
         )
     except PlaceShotsRunError as error:
         run_error = error
@@ -944,8 +1047,14 @@ def build_window() -> None:
     processes the checked
     timelines in the order they are shown; with «Изменить цвет клипов»
     on, every source MediaPoolItem is colored with the combo's
-    selection through SetClipColor before the placement phase; the
-    «Добавить треки» button
+    selection through SetClipColor before the placement phase; with
+    «Установить флаг (шот с маской)» on, every source clip that has a
+    matte gets the flag combo's selection through AddFlag (user
+    instruction of 2026-12-14); «Очистить старые флаги» appears under
+    it while the flag checkbox is on, joins the save button's dirty
+    check and the project settings, and at run time clears the
+    flagged clips' old flags (ClearFlags("All")) before the new one
+    is written (user instruction of 2026-12-14); the «Добавить треки» button
     adds an empty top video track on every checked timeline, and the run
     button activates once at least one timeline is checked. The source is resolved at run
     time: selected clips, or the current bin's clips. The Fusion console is shown at startup and
@@ -993,7 +1102,7 @@ def build_window() -> None:
     win = disp.AddWindow({
         "ID": "Main_window",
         "WindowTitle": "Расставить шоты на таймлайны",
-        "Geometry": [500, 200, 510, 560],
+        "Geometry": [500, 200, 510, 600],
         # Pins the width: a RecalcLayout re-fits the window to the
         # layout's width, and the status label's measured width would
         # otherwise stretch it (the add_shots_masks.py fix of 2026-12-13).
@@ -1049,74 +1158,103 @@ def build_window() -> None:
                     # the fixed VGap above the first button adds the top
                     # air (user request of 2026-12-13) — Weight 0 keeps
                     # the spacer from stretching, MinimumSize its height.
-                    ui.VGroup({"Spacing": 12, "Weight": 0}, [
-                        # Top air as an empty Label, the user's chosen
-                        # stand-in for the VGap spacer (2026-12-13): a
-                        # real widget with a fixed height behaves
-                        # predictably where the capped gap left the
-                        # buttons centred. MaximumSize holds it at 12 px;
-                        # the trailing weighted VGap absorbs the extra
-                        # height instead, keeping the buttons at the
-                        # top of the column.
-                        ui.Label({
-                            "Weight": 0,
-                            "MinimumSize": [0, 12],
-                            "MaximumSize": [1000, 12],
-                        }),
-                        # Emoji checkboxes on the block buttons; the
-                        # icons and the caption spacing are the user's
-                        # chosen pair (user decision of 2026-12-13) —
-                        # keep them as set, do not "rebalance".
-                        ui.Button({
-                            "ID": "SelectAllBtn",
-                            "Text": "☑ Выбрать всё",
-                            "Weight": 0,
-                        }),
-                        ui.Button({
-                            "ID": "ClearAllBtn",
-                            "Text": "☐     Снять всё",
-                            "Weight": 0,
-                        }),
-                        # Same fixed-height empty Label as the top air:
-                        # the spacing the user chose before the third
-                        # block button (2026-12-13).
-                        ui.Label({
-                            "Weight": 0,
-                            "MinimumSize": [0, 12],
-                            "MaximumSize": [1000, 12],
-                        }),
-                        # The clip-color checkbox with the color
-                        # selection right under it — the colored
-                        # preview square plus the list of the 16 clip
-                        # colors — the to_clip_name.py pattern
-                        # stacked vertically (user instruction of
-                        # 2026-12-13). The color controls are always
-                        # visible: the checkbox is the feature flag for
-                        # the future clip coloring, not a visibility
-                        # gate (user instruction of 2026-12-13). The
-                        # air goes after the pair, before the save
-                        # button below.
-                        ui.CheckBox({
-                            "ID": "ColorClipsCheck",
-                            "Text": "Изменить цвет клипов",
-                            "Checked": False,
-                            "Weight": 0,
-                        }),
-                        ui.HGroup({"Spacing": 8, "Weight": 0}, [
-                            ui.Label({
-                                "ID": "Label_color",
-                                "Text": "█",
+                    # The column carries no spacing of its own (user
+                    # instruction of 2026-12-14): every gap is an
+                    # explicit empty-Label spacer — 8 px between the
+                    # block buttons, 24 px at the group breaks, 4 px
+                    # inside the color/flag groups (checkbox and its
+                    # selection row) and between the two color groups.
+                    # The minimum height pins the column to the row:
+                    # the HGroup centers a child at its size-hint
+                    # height, and a column shorter than the row
+                    # floated mid-row (2026-12-14 screenshot); with
+                    # the floor the column fills the row and the
+                    # trailing weighted VGap absorbs the leftover.
+                    # The column's air comes from nested VGroup
+                    # Spacings only (user instruction of 2026-12-14):
+                    # 8 px inside the button pair, 4 px inside each
+                    # color/flag pair, 24 px at the group breaks from
+                    # this group's own Spacing. The empty-Label
+                    # spacers are gone: in a stretched column they
+                    # competed with the trailing weighted VGap for the
+                    # leftover space and rendered as uniform ~25 px
+                    # gaps (2026-12-14 screenshots); now the VGap is
+                    # the only leftover-space candidate.
+                    ui.VGroup({"Spacing": 24, "Weight": 0}, [
+                        ui.VGroup({"Spacing": 8, "Weight": 0}, [
+                            # Emoji checkboxes on the block buttons; the
+                            # icons and the caption spacing are the user's
+                            # chosen pair (user decision of 2026-12-13) —
+                            # keep them as set, do not "rebalance".
+                            ui.Button({
+                                "ID": "SelectAllBtn",
+                                "Text": "☑ Выбрать всё",
                                 "Weight": 0,
                             }),
-                            ui.ComboBox({"ID": "ColorCombo", "Weight": 0}),
+                            ui.Button({
+                                "ID": "ClearAllBtn",
+                                "Text": "☐     Снять всё",
+                                "Weight": 0,
+                            }),
                         ]),
-                        # Air after the color pair, before the save
-                        # button (user instruction of 2026-12-13).
-                        ui.Label({
-                            "Weight": 0,
-                            "MinimumSize": [0, 12],
-                            "MaximumSize": [1000, 12],
-                        }),
+                        ui.VGroup({"Spacing": 4, "Weight": 0}, [
+                            # The clip-color checkbox with the color
+                            # selection right under it — the colored
+                            # preview square plus the list of the 16 clip
+                            # colors — the to_clip_name.py pattern
+                            # stacked vertically (user instruction of
+                            # 2026-12-13). The color controls are always
+                            # visible: the checkbox is the feature flag
+                            # for the clip coloring, not a visibility
+                            # gate.
+                            ui.CheckBox({
+                                "ID": "ColorClipsCheck",
+                                "Text": "Изменить цвет клипов",
+                                "Checked": False,
+                                "Weight": 0,
+                            }),
+                            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                                ui.Label({
+                                    "ID": "Label_color",
+                                    "Text": "█",
+                                    "Weight": 0,
+                                }),
+                                ui.ComboBox({"ID": "ColorCombo", "Weight": 0}),
+                            ]),
+                        ]),
+                        ui.VGroup({"Spacing": 4, "Weight": 0}, [
+                            # The flag row (user instruction of
+                            # 2026-12-14): checkbox with the caption, then
+                            # the enlarged tinted flag glyph and the flag
+                            # palette combo; at run time the shots that
+                            # have a matte get the flag color.
+                            ui.CheckBox({
+                                "ID": "FlagMaskCheck",
+                                "Text": "Установить флаг (шот с маской)",
+                                "Weight": 0,
+                            }),
+                            ui.HGroup({"Spacing": 8, "Weight": 0}, [
+                                ui.Label({
+                                    "ID": "FlagMaskIcon",
+                                    "Text": (
+                                        f"<font color='{FLAG_COLOR_HEX['Fuchsia']}' "
+                                        "size='5'>⚑</font>"
+                                    ),
+                                    "Weight": 0,
+                                }),
+                                ui.ComboBox({"ID": "FlagMaskCombo", "Weight": 0}),
+                            ]),
+                            # The clear-flags checkbox (user
+                            # instruction of 2026-12-14): sits under
+                            # the flag row and is visible only while
+                            # the flag checkbox is on.
+                            ui.CheckBox({
+                                "ID": "ClearOldFlagsCheck",
+                                "Text": "Очистить старые флаги",
+                                "Weight": 0,
+                                "Visible": False,
+                            }),
+                        ]),
                         # Saves this project's checkbox, color, and
                         # checked timelines next to the scripts (user
                         # instruction of 2026-12-13); the window
@@ -1230,7 +1368,7 @@ def build_window() -> None:
                 ui.Label({
                     "ID": "Status",
                     "Text": StatusColor.WARNING.wrap(
-                        "Отметьте хотя бы один таймлайн"
+                        "Отметьте один таймлайн"
                     ),
                     "Weight": 0,
                 }),
@@ -1398,6 +1536,44 @@ def build_window() -> None:
             return CLIP_COLORS[selected_index]
         return None
 
+    def selected_flag_color():
+        """Return the flag combo's selected color name, or None."""
+        selected_index = items["FlagMaskCombo"].CurrentIndex
+        if 0 <= selected_index < len(FLAG_COLORS):
+            return FLAG_COLORS[selected_index]
+        return None
+
+    def tint_flag_icon() -> None:
+        """Tint the flag glyph to the flag combo's selection."""
+        selected_index = items["FlagMaskCombo"].CurrentIndex
+        if 0 <= selected_index < len(FLAG_COLORS):
+            hex_color = FLAG_COLOR_HEX[FLAG_COLORS[selected_index]]
+            items["FlagMaskIcon"].Text = (
+                f"<font color='{hex_color}' size='5'>⚑</font>"
+            )
+
+    def on_flag_color_changed(ev) -> None:
+        """Re-tint the flag glyph and re-evaluate the save button.
+
+        A flag color change is unsaved state, so the dirty check wakes
+        up with it (user instruction of 2026-12-14).
+        """
+        tint_flag_icon()
+        update_action_buttons_state()
+
+    def on_flag_check_clicked(ev) -> None:
+        """Re-evaluate the save button after the flag checkbox changes.
+
+        The clear-flags checkbox is visible only while the flag
+        checkbox is on (user instruction of 2026-12-14).
+        """
+        items["ClearOldFlagsCheck"].Visible = items["FlagMaskCheck"].Checked
+        update_action_buttons_state()
+
+    def on_clear_flags_check_clicked(ev) -> None:
+        """Re-evaluate the save button after the clear-flags checkbox."""
+        update_action_buttons_state()
+
     def current_settings_state() -> tuple:
         """Return the window's saveable state as a comparable tuple.
 
@@ -1408,6 +1584,9 @@ def build_window() -> None:
         return (
             bool(items["ColorClipsCheck"].Checked),
             selected_clip_color(),
+            bool(items["FlagMaskCheck"].Checked),
+            selected_flag_color(),
+            bool(items["ClearOldFlagsCheck"].Checked),
             tuple(sorted(
                 timeline.GetName() for timeline in checked_timelines()
             )),
@@ -1417,9 +1596,10 @@ def build_window() -> None:
         """Store this project's window state next to the scripts.
 
         The record holds the clip-color checkbox, the selected color,
-        and the checked timeline names; only the current project's
+        the flag checkbox, the selected flag color, the clear-old-flags
+        checkbox, and the checked timeline names; only the current project's
         record is touched, the others stay as they are (user
-        instruction of 2026-12-13). The file is JSON next to the
+        instruction of 2026-12-13, flag fields 2026-12-14). The file is JSON next to the
         scripts, one record per project. A successful save moves the
         baseline to the stored state, so the button falls back to
         disabled — there is nothing left to store.
@@ -1431,6 +1611,12 @@ def build_window() -> None:
         record = {
             "color_check": bool(items["ColorClipsCheck"].Checked),
             "color": selected_clip_color(),
+            # The flag fields (user instruction of 2026-12-14); old
+            # records written before them simply lack the keys, and the
+            # startup reader falls back to the defaults via .get.
+            "flag_check": bool(items["FlagMaskCheck"].Checked),
+            "flag": selected_flag_color(),
+            "clear_old_flags": bool(items["ClearOldFlagsCheck"].Checked),
             "timelines": [
                 timeline.GetName() for timeline in checked_timelines()
             ],
@@ -1472,7 +1658,7 @@ def build_window() -> None:
         """Add an empty top video track on every checked timeline."""
         timelines = checked_timelines()
         if not timelines:
-            set_status("Отметьте хотя бы один таймлайн", StatusColor.WARNING)
+            set_status("Отметьте один таймлайн", StatusColor.WARNING)
             return
         added_names, failed_names = add_top_video_tracks(timelines)
         if added_names and not failed_names:
@@ -1521,7 +1707,7 @@ def build_window() -> None:
         """Run the placement for the checked timelines; report the outcome."""
         timelines = checked_timelines()
         if not timelines:
-            set_status("Отметьте хотя бы один таймлайн", StatusColor.WARNING)
+            set_status("Отметьте один таймлайн", StatusColor.WARNING)
             return
         source_clips, source_description = resolve_source_clips(media_pool)
         if not source_clips:
@@ -1532,6 +1718,11 @@ def build_window() -> None:
         # checkbox is off — the run then places without coloring.
         clip_color = (
             selected_clip_color() if items["ColorClipsCheck"].Checked else None
+        )
+        # The flag row, read the same way (user instruction of
+        # 2026-12-14): None when the checkbox is off.
+        flag_color = (
+            selected_flag_color() if items["FlagMaskCheck"].Checked else None
         )
         # Short message: long ones are truncated to MAX_STATUS_CHARS
         # anyway, and the console carries the progress.
@@ -1545,7 +1736,8 @@ def build_window() -> None:
         try:
             summary = run_placement(
                 resolve, source_clips, source_description, timelines,
-                clip_color,
+                clip_color, flag_color,
+                bool(items["ClearOldFlagsCheck"].Checked),
             )
             set_status(f"Готово. {summary}", StatusColor.SUCCESS)
         except PlaceShotsRunError as error:
@@ -1564,7 +1756,10 @@ def build_window() -> None:
     win.On.ClearAllBtn.Clicked = on_clear_all_clicked
     win.On.SaveForProjectBtn.Clicked = on_save_for_project_clicked
     win.On.ColorClipsCheck.Clicked = on_color_check_clicked
+    win.On.FlagMaskCheck.Clicked = on_flag_check_clicked
+    win.On.ClearOldFlagsCheck.Clicked = on_clear_flags_check_clicked
     win.On.ColorCombo.CurrentIndexChanged = on_color_changed
+    win.On["FlagMaskCombo"].CurrentIndexChanged = on_flag_color_changed
     # The Tree's row events, bound at window level like every other
     # handler in this script (the documented win.On[id].Event form).
     win.On["TimelineTree"].ItemChanged = on_tree_row_changed
@@ -1574,6 +1769,14 @@ def build_window() -> None:
     # checkbox is the feature flag, not a visibility gate. The preview
     # starts coloured to match the combo's initial selection.
     items["ColorCombo"].AddItems(CLIP_COLORS)
+    # Defaults for a project without saved settings (user instruction
+    # of 2026-12-14): clip color Green, flag Fuchsia; a saved record,
+    # when it exists, overwrites both below.
+    items["ColorCombo"].CurrentIndex = CLIP_COLORS.index("Green")
+    # The flag row: fill the palette, start at Fuchsia, tint the glyph.
+    items["FlagMaskCombo"].AddItems(FLAG_COLORS)
+    items["FlagMaskCombo"].CurrentIndex = FLAG_COLORS.index("Fuchsia")
+    tint_flag_icon()
     update_color_preview()
 
     # Apply the stored per-project state when there is one (user
@@ -1589,6 +1792,28 @@ def build_window() -> None:
             if color_name in CLIP_COLORS:
                 items["ColorCombo"].CurrentIndex = CLIP_COLORS.index(color_name)
             update_color_preview()
+            # The flag fields are new (user instruction of
+            # 2026-12-14): records written before them lack the keys,
+            # so .get falls back to "off" and the combo keeps its
+            # default — old settings stay readable.
+            items["FlagMaskCheck"].Checked = bool(
+                record.get("flag_check", False)
+            )
+            flag_name = record.get("flag")
+            if flag_name in FLAG_COLORS:
+                items["FlagMaskCombo"].CurrentIndex = FLAG_COLORS.index(
+                    flag_name
+                )
+            tint_flag_icon()
+            # The clear-flags checkbox is new (user instruction of
+            # 2026-12-14): old records lack the key and .get falls
+            # back to off; its visibility follows the flag checkbox.
+            items["ClearOldFlagsCheck"].Checked = bool(
+                record.get("clear_old_flags", False)
+            )
+            items["ClearOldFlagsCheck"].Visible = bool(
+                record.get("flag_check", False)
+            )
             saved_timelines = record.get("timelines", [])
             for row_index, timeline_name in enumerate(timeline_row_names):
                 if timeline_name in saved_timelines:
@@ -1603,6 +1828,11 @@ def build_window() -> None:
     baseline_state = current_settings_state()
 
     update_action_buttons_state()
+
+    # Settings with checked timelines are applied: the initial warning
+    # must not stay on screen (user instruction of 2026-12-14).
+    if checked_timelines():
+        set_status("", StatusColor.INFO)
 
     win.Show()
     # Show the console when it is closed: it is where the run progress
