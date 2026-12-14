@@ -23,3 +23,6 @@ fusion_ui_*.py
 
 # Video tutorial storyboard (local-only, not for the repository)
 VIDEO_SCRIPT.md
+
+# Mask cache audit tool (local-only, not for the repository)
+mask_cache_audit.py
