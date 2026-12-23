@@ -229,13 +229,12 @@ Invocation: `python add_shots_and_masks.py <source_folder>`.
    either way and the run continues. The same continuity rule applies to
    every matte (step 10). Each EXR file then gets a structural check
    (header attribute walk plus the line offset table — every offset and
-   the last scanline record must fit inside the file), and the sequence
-   gets a statistical size check (each file's size must stay within
-   `EXR_SIZE_DEVIATION_LIMIT_PERCENT` = 25% of the sequence's median
-   file size; the measured legitimate spread on real deliveries is
-   <= 6.1%). EXR pixel data is deliberately not decompressed — too slow
-   for large deliveries; a same-size bit flip therefore goes undetected
-   (accepted trade-off). A zero-byte file fails for any format. A
+   the last scanline record must fit inside the file). EXR pixel data is
+   deliberately not decompressed — too slow for large deliveries; a
+   same-size bit flip therefore goes undetected (accepted trade-off).
+   A statistical size check against the sequence median (±25%) existed
+   until 2026-12-23 and was removed by user decision: it did not give
+   the intended result. A zero-byte file fails for any format. A
    corrupted shot is not imported together with all of its mattes;
    everything goes into the report and the run continues. The window
    script adds a "Проверка целостности файлов" checkbox, on by default
@@ -375,8 +374,8 @@ Still open:
   yellow warning; the run continues.
 - An unreadable reference resolution/frame rate produces a clear error and
   a non-zero exit code.
-- A sequence file that fails an integrity check (EXR structure or size
-  outlier, TIFF deflate data, PNG chunk CRC, zero-byte file) skips its
+- A sequence file that fails an integrity check (EXR structure, TIFF
+  deflate data, PNG chunk CRC, zero-byte file) skips its
   matte and is reported; a corrupted shot skips the shot and all of its
   mattes, both appear in the report, and the run continues.
 - An unparsable first-frame header skips the shot or matte and is reported

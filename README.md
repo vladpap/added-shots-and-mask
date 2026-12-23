@@ -53,8 +53,8 @@ What the import does (the full rules live in SPEC.md):
 - attaches each matte sequence to its shot clip as a matte, but only when
   its frame count and resolution equal the shot's;
 - checks the integrity of every sequence file: EXR — structure (header and
-  line offset table) plus file size against the sequence median (±25%);
-  TIFF — deflate decompression with Adler-32; PNG — per-chunk CRC-32; a
+  line offset table); TIFF — deflate decompression with Adler-32;
+  PNG — per-chunk CRC-32; a
   zero-byte file fails for any format;
 - skips mattes that differ from the shot's or are corrupted, and reports
   them, along with skipped shots (resolution or corruption), unmatched
@@ -103,7 +103,7 @@ Window controls:
   console, the status line shows the final summary.
 - **«Проверка целостности файлов»** checkbox — on by default. Off means a
   plain import: the per-file integrity checks (EXR structure, TIFF
-  decompression, PNG CRC, EXR size outliers, frame continuity) are
+  decompression, PNG CRC, frame continuity) are
   skipped for shots and mattes alike; the resolution gate and the matte
   matching stay on. The run output and the report both record that the
   check was off.

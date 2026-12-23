@@ -27,7 +27,6 @@ See SPEC.md for the full specification of the shared rules.
 
 import os
 import re
-import statistics
 import struct
 import sys
 import zlib
@@ -49,12 +48,6 @@ MATTE_NAME_MARKERS = ("matte", "mask")
 # Trailing version suffix of a shot folder name, e.g. the "_v007" of
 # "CIR002_0010_v007"; removed to get the shot base name used for matching.
 VERSION_SUFFIX_PATTERN = re.compile(r"_v\d+$")
-
-# EXR sequences are not decompressed during the integrity check (too slow
-# for large deliveries); instead, each file's size must stay within this
-# many percent of the sequence's median file size. Measured legitimate
-# spread on real deliveries is <= 6.1%, so 25% keeps a wide safety margin.
-EXR_SIZE_DEVIATION_LIMIT_PERCENT = 25.0
 
 # How many bytes of an EXR file are scanned while walking the header
 # attribute list, and the upper bound for that walk.
@@ -1078,33 +1071,6 @@ def check_png_file_integrity(file_path: Path):
     return "в PNG нет чанка IEND (структура повреждена?)"
 
 
-def check_exr_size_outliers(sequence_folder):
-    """Return a reason when any EXR file size deviates from the sequence median.
-
-    Legitimate frame-to-frame size spread on real deliveries is small
-    (measured <= 6.1%), so the configured limit keeps a wide safety margin
-    and flags truncations, zero-byte files, and appended garbage.
-
-    Args:
-        sequence_folder: a SequenceFolder of EXR files.
-
-    Returns:
-        None when every size is within the limit, otherwise a Russian
-        reason string naming the offending file.
-    """
-    sizes = [file_path.stat().st_size for file_path in sequence_folder.frame_files]
-    median_size = statistics.median(sizes)
-    limit = median_size * EXR_SIZE_DEVIATION_LIMIT_PERCENT / 100.0
-    for file_path, size in zip(sequence_folder.frame_files, sizes):
-        if abs(size - median_size) > limit:
-            return (
-                f"размер {size} байт отличается от медианы секвенции "
-                f"{int(median_size)} байт более чем на "
-                f"{EXR_SIZE_DEVIATION_LIMIT_PERCENT:g}% ({file_path.name})"
-            )
-    return None
-
-
 def check_frame_continuity(sequence_folder):
     """Return a reason when a sequence has a gap in its frame numbering.
 
@@ -1146,10 +1112,8 @@ def check_sequence_integrity(sequence_folder):
     (user instruction of 2026-12-08). Per-file checks dispatch on the sequence
     extension: EXR files get a structural check (header plus line offset
     table), TIFF files a structural check plus deflate decompression
-    with Adler-32, PNG files a per-chunk CRC walk. EXR sequences
-    additionally get the statistical size check — EXR pixel data is not
-    decompressed, which would be too slow for large deliveries. A
-    zero-byte file fails for any format.
+    with Adler-32, PNG files a per-chunk CRC walk. A zero-byte file
+    fails for any format.
 
     Args:
         sequence_folder: the sequence to check.
@@ -1183,8 +1147,6 @@ def check_sequence_integrity(sequence_folder):
         reason = checker(file_path)
         if reason is not None:
             return reason
-    if extension == ".exr":
-        return check_exr_size_outliers(sequence_folder)
     return None
 
 
