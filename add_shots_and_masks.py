@@ -38,8 +38,10 @@ SHOT_EXTENSIONS = (".exr",)
 MATTE_EXTENSIONS = (".tiff", ".tif", ".png")
 UNEXPECTED_MEDIA_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".mxf")
 
-# Name markers that identify a matte folder. Artists sometimes get names
-# wrong, so content (a mask sequence) is an equally valid signal.
+# Name markers that identify a matte folder. The marker wins over content:
+# a marked folder is a matte even when its frames are EXR. Artists
+# sometimes get names wrong, so content (a mask sequence) is an equally
+# valid signal for unmarked folders.
 MATTE_NAME_MARKERS = ("matte", "mask")
 
 # Trailing version suffix of a shot folder name, e.g. the "_v007" of
@@ -1007,11 +1009,13 @@ def check_sequence_integrity(sequence_folder):
 def scan_source_tree(source_root: Path):
     """Classify every directory under the source root.
 
-    A directory directly containing .exr files is a shot. A directory whose
-    name carries a matte marker or that directly contains a tiff/tif/png
-    sequence is a matte, at any depth. Directories with neither are ignored
-    (e.g. the .rules folders with .json metadata seen in real deliveries).
-    Unexpected media files found anywhere are collected for the report.
+    A directory whose name carries a matte marker is a matte even when its
+    frames are EXR (user report of 2026-12-24: EXR masks were imported as
+    shot clips). Otherwise a directory directly containing .exr files is a
+    shot, and a directory that directly contains a tiff/tif/png sequence is
+    a matte, at any depth. Directories with neither are ignored (e.g. the
+    .rules folders with .json metadata seen in real deliveries). Unexpected
+    media files found anywhere are collected for the report.
 
     Args:
         source_root: the source folder given on the command line.
@@ -1035,9 +1039,24 @@ def scan_source_tree(source_root: Path):
         for file_name in file_names:
             if file_name.lower().endswith(UNEXPECTED_MEDIA_EXTENSIONS):
                 unexpected_media.append(directory / file_name)
-        if shot_names:
+        # A matte name marker wins over content: a folder named like
+        # "..._mask" is a matte even when its frames are EXR. Without the
+        # marker, EXR content means a shot and tiff/tif/png content means
+        # a matte.
+        if contains_matte_marker(directory.name):
+            if matte_names:
+                matte_extension = choose_matte_extension(matte_names)
+            elif shot_names:
+                matte_extension = SHOT_EXTENSIONS[0]  # EXR mask frames
+            else:
+                matte_extension = MATTE_EXTENSIONS[0]  # name-only folder
+            matte_files = matte_names or shot_names
+            mattes.append(
+                build_sequence_info(directory, matte_files, matte_extension)
+            )
+        elif shot_names:
             shots.append(build_sequence_info(directory, shot_names, SHOT_EXTENSIONS[0]))
-        elif contains_matte_marker(directory.name) or matte_names:
+        elif matte_names:
             extension = choose_matte_extension(matte_names)
             mattes.append(build_sequence_info(directory, matte_names, extension))
     shots.sort(key=lambda info: info.path.name)
