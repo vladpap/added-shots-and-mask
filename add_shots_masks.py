@@ -166,7 +166,7 @@ REPORT_RULE = "=" * 80
 # Script version shown in the status bar credit ("by Vladimir Papin ·
 # vX.Y.Z", user instruction of 2026-12-13). Bump it on every change that
 # should be visible to the users of the window.
-SCRIPT_VERSION = "1.6.0"
+SCRIPT_VERSION = "1.6.1"
 
 # Status messages longer than this are truncated with an ellipsis in the
 # window and printed in full to the console. The status Label keeps the
