@@ -11,8 +11,9 @@ Placement rules (agreed with the user on 2026-12-08):
   when any checked timeline has no empty top track, the run reports
   the full list of unready timelines and stops without placing anything;
 - a source clip is placed when its base name (clip name without the
-  bracketed frame counters and without the _vNNN version suffix)
-  matches a timeline item; the comparison ignores letter case (user
+  bracketed frame counters, the comp marker and the _vNNN version
+  suffix) matches a timeline item (item name without its trailing
+  time-of-day suffix); the comparison ignores letter case (user
   instruction of 2026-12-14); the clip lands whole on the timeline's
   top video track at the matched item's start frame;
 - a source clip without a match is not placed; the final report lists
@@ -56,10 +57,20 @@ from enum import Enum
 # Clip naming: "name_v007.[1001-1056].exr". The bracketed frame counters
 # and the trailing version suffix are dropped to get the shot base name;
 # the version may carry two to four digits and the frame counters are
-# not important (user statements of 2026-12-08).
-VERSION_SUFFIX_PATTERN = re.compile(r"_v\d+$")
+# not important (user statements of 2026-12-08). The suffix is matched
+# case-insensitively: comp deliveries carry uppercase "_V0001" inside
+# hash-comp clip names (user delivery of 2026-12-24).
+VERSION_SUFFIX_PATTERN = re.compile(r"_v\d+$", re.IGNORECASE)
 # ".[1001-1056].exr" tail: dot, bracketed counters, dot, extension, end.
 RANGE_AND_EXTENSION_PATTERN = re.compile(r"\.\[[^\]]*\]\.[^.]*$")
+# Trailing time-of-day suffix of a timeline item name, e.g. the " 12:06"
+# of "002_0010_SET 12:06" (user delivery of 2026-12-24); dropped together
+# with the other name parts to get the shot base name.
+TIME_SUFFIX_PATTERN = re.compile(r"\s\d{1,2}:\d{2}$")
+# Comp render marker of a clip name: "_comp__main" or "_comp_<hex>"
+# (user delivery of 2026-12-24); dropped together with the version suffix
+# so comp clips reduce to the same base name as their timeline items.
+COMP_MARKER_PATTERN = re.compile(r"_comp(?:__main)?(?:_[0-9a-f]{6,})?$")
 
 # The cumulative text report lives in the user's Documents/Scripts
 # folder (user instruction of 2026-12-13, same move as
@@ -83,7 +94,7 @@ PROJECT_SETTINGS_FILE_NAME = "place_shots_projects.json"
 # Script version shown in the status bar credit ("by Vladimir Papin ·
 # vX.Y.Z"). Bump it on every change that should be visible to the
 # users of the window.
-SCRIPT_VERSION = "1.4.0"
+SCRIPT_VERSION = "1.5.0"
 
 # Status messages longer than this are truncated with an ellipsis in the
 # window and printed in full to the console (the add_shots_masks.py fix
@@ -551,11 +562,15 @@ def logo_data_uri() -> str:
 def extract_base_name(clip_name: str) -> str:
     """Extract the shot base name from a clip or timeline item name.
 
-    Clip names look like "name_v007.[1001-1056].exr": the bracketed
-    frame counters and the trailing version suffix are dropped, leaving
-    the base ("name"). Names without those parts return unchanged
-    (plain "CIR003_0930", "Text", camera originals), so non-shot items
-    never collide with shot bases by accident.
+    Clip names look like "name_v007.[1001-1056].exr" or carry a comp
+    render marker ("name_comp__main_v004", "name_comp_687b3922a6"); the
+    bracketed frame counters, the comp marker and the trailing version
+    suffix are dropped, leaving the base ("name"). Timeline items may
+    carry a trailing time-of-day suffix ("name 12:06"); it is dropped too.
+    Names without those parts return unchanged (plain "CIR003_0930",
+    "Text", camera originals), so non-shot items never collide with shot
+    bases by accident. The same function runs on both sides of every
+    comparison, so both sides always reduce to the same base form.
 
     Args:
         clip_name: a pool clip name or a timeline item name.
@@ -564,7 +579,10 @@ def extract_base_name(clip_name: str) -> str:
         The base name used for matching.
     """
     without_range = RANGE_AND_EXTENSION_PATTERN.sub("", clip_name)
-    return VERSION_SUFFIX_PATTERN.sub("", without_range)
+    without_version = VERSION_SUFFIX_PATTERN.sub("", without_range)
+    without_comp = COMP_MARKER_PATTERN.sub("", without_version)
+    without_time = TIME_SUFFIX_PATTERN.sub("", without_comp)
+    return VERSION_SUFFIX_PATTERN.sub("", without_time)
 
 
 def match_key(clip_name: str) -> str:
